@@ -97,11 +97,15 @@ export async function reconcileVisionFlags(
 
   if (stale.length > 0)
     await tx.visionImportFlag.deleteMany({ where: { id: { in: stale } } });
-  for (const [matchId, ids] of moves)
-    await tx.visionImportFlag.updateMany({
-      where: { id: { in: ids } },
-      data: { matchId },
-    });
+  // One update per new match; they touch disjoint rows, so order doesn't matter.
+  await Promise.all(
+    [...moves].map(([matchId, ids]) =>
+      tx.visionImportFlag.updateMany({
+        where: { id: { in: ids } },
+        data: { matchId },
+      }),
+    ),
+  );
 }
 
 /**
