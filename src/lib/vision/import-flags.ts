@@ -79,12 +79,11 @@ export function collectImportFlags(
 }
 
 /**
- * True while the flagged spot still holds what vision read: for a stat, the
+ * True while a flag's match still holds what vision read: for a stat, the
  * player's stat there still has `readValue`; for a name, the player is still
- * in that match. `stats` is the player's stats at the flag's position, or
- * undefined when the player isn't there. A flag that fails this was changed
- * by an edit (or now points at a different match after sets or matches were
- * added or removed), so it must not be written through.
+ * in the match. `stats` is the player's stats in the flag's own match (found
+ * by id), or undefined when they aren't in it. A flag that fails this was
+ * changed by an edit, so it must not be confirmed or written through.
  */
 export function stillHoldsRead(
   flag: { field: string; readValue: string },

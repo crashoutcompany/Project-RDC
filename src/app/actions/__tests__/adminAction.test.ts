@@ -84,8 +84,7 @@ describe("insertNewSessionFromAdmin", () => {
       data: [
         {
           sessionId: 10,
-          setIndex: 0,
-          matchIndex: 0,
+          matchId: 30,
           playerId: 1,
           field: "COD_SCORE",
           readValue: "100",

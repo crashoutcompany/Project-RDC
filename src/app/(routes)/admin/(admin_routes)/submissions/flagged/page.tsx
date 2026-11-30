@@ -89,9 +89,7 @@ async function FlaggedImports() {
                   {flag.session.Game.gameName}
                 </div>
               </TableCell>
-              <TableCell>
-                Set {flag.setIndex + 1}, match {flag.matchIndex + 1}
-              </TableCell>
+              <TableCell>{flag.position}</TableCell>
               <TableCell>{flag.player.playerName}</TableCell>
               <TableCell>{fieldLabel(flag.field)}</TableCell>
               <TableCell className="font-mono">{flag.readValue}</TableCell>

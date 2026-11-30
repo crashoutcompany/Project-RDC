@@ -194,6 +194,12 @@ export const visionFlagSchema = z.object({
 export type VisionFlag = z.infer<typeof visionFlagSchema>;
 
 const matchSchema = z.object({
+  /**
+   * The stored match this one edits; absent for a match added in the form.
+   * An edit recreates match rows, so this is how open vision flags follow
+   * their match to its new id (see `reconcileVisionFlags`).
+   */
+  matchId: z.int().positive().optional(),
   visionFlags: z.array(visionFlagSchema).optional(),
   matchWinners: z
     .array(playerSchema)

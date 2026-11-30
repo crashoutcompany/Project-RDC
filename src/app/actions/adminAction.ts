@@ -184,7 +184,7 @@ export const insertNewSessionFromAdmin = async (
         },
       });
 
-      await writeSessionTree(
+      const { matchIds } = await writeSessionTree(
         tx,
         {
           sessionId,
@@ -194,12 +194,16 @@ export const insertNewSessionFromAdmin = async (
         validatedSession.sets,
       );
 
-      // Low-confidence vision reads go to the review queue. A warning only:
-      // the session can still be approved with flags open.
+      // Low-confidence vision reads go to the review queue, tied to the match
+      // rows just written. A warning only: approval never reads them.
       const flags = collectImportFlags(validatedSession.sets);
       if (flags.length > 0)
         await tx.visionImportFlag.createMany({
-          data: flags.map((flag) => ({ ...flag, sessionId })),
+          data: flags.map(({ setIndex, matchIndex, ...flag }) => ({
+            ...flag,
+            sessionId,
+            matchId: matchIds[setIndex]![matchIndex],
+          })),
         });
     }, SESSION_TX_OPTIONS);
 

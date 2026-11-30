@@ -35,12 +35,16 @@ describe("sessionToFormValues", () => {
         setId: 11,
         setWinners: [MARK],
         matches: [
-          { matchWinners: [MARK], playerSessions: [plays(MARK, "1"), plays(DYLAN, "2")] },
-          { matchWinners: [BEN], playerSessions: [plays(BEN, "1"), plays(MARK, "3")] },
+          { matchId: 21, matchWinners: [MARK], playerSessions: [plays(MARK, "1"), plays(DYLAN, "2")] },
+          { matchId: 22, matchWinners: [BEN], playerSessions: [plays(BEN, "1"), plays(MARK, "3")] },
         ],
       },
     ],
   } as unknown as Stored;
+
+  it("keeps each match's id, so an edit can carry vision flags to the recreated match", () => {
+    expect(sessionToFormValues(stored).sets[0].matches.map((match) => match.matchId)).toEqual([21, 22]);
+  });
 
   it("maps a stored session onto the form, keeping its id", () => {
     const values = sessionToFormValues(stored);
@@ -56,6 +60,7 @@ describe("sessionToFormValues", () => {
       setWinners: [MARK],
       matches: [
         {
+          matchId: 21,
           matchWinners: [MARK],
           playerSessions: [
             { playerId: 1, playerSessionName: "Mark", playerStats: [{ statId: 1, stat: "MK8_POS", statValue: "1" }] },

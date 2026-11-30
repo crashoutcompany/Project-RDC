@@ -312,14 +312,17 @@ enum VisionFlagStatus {
 
 /// A field a vision import read with low model confidence, waiting for an
 /// admin to confirm, correct or reject it. A warning only: it never blocks
-/// approving the session. The match is located by position (nth set by setId,
-/// nth match by matchId) because edits recreate match rows.
+/// approving the session.
+///
+/// `matchId` has no foreign key on purpose: an edit deletes and recreates
+/// match rows, and writeSessionTree then moves each open flag to its match's
+/// new id (the edit form carries every match's id) or drops it when its match
+/// is gone. A cascade or set-null would lose the flag before that remap.
 model VisionImportFlag {
   id             Int              @id @default(autoincrement())
   sessionId      Int              @map("session_id")
   session        Session          @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
-  setIndex       Int              @map("set_index")
-  matchIndex     Int              @map("match_index")
+  matchId        Int              @map("match_id")
   playerId       Int              @map("player_id")
   player         Player           @relation(fields: [playerId], references: [playerId], onDelete: Cascade)
   /// A StatName, or PLAYER_NAME for the row's player name.
@@ -333,6 +336,7 @@ model VisionImportFlag {
   createdAt      DateTime         @default(now()) @map("created_at")
 
   @@index([sessionId, status])
+  @@index([matchId])
   @@index([playerId])
   @@map("vision_import_flags")
 }

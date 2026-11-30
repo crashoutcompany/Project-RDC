@@ -8,10 +8,10 @@ import { revalidateSessionData } from "@/lib/revalidate";
 import { PLAYER_NAME_FIELD } from "@/lib/visionTypes";
 import { stillHoldsRead } from "@/lib/vision/import-flags";
 import {
-  loadFlagTree,
-  matchAt,
-  statsAt,
-  type FlagTreeMatch,
+  flagMatchSelect,
+  matchPositions,
+  statsIn,
+  type FlagMatch,
 } from "prisma/lib/vision-flags";
 
 export type FlagResolution =
@@ -34,17 +34,11 @@ export async function listFlaggedImports() {
   const res = await handlePrismaOperation(async (prisma) => {
     const flags = await prisma.visionImportFlag.findMany({
       where: { status: "PENDING", session: { isApproved: false } },
-      orderBy: [
-        { sessionId: "asc" },
-        { setIndex: "asc" },
-        { matchIndex: "asc" },
-        { id: "asc" },
-      ],
+      orderBy: [{ sessionId: "asc" }, { matchId: "asc" }, { id: "asc" }],
       select: {
         id: true,
         sessionId: true,
-        setIndex: true,
-        matchIndex: true,
+        matchId: true,
         field: true,
         readValue: true,
         confidence: true,
@@ -65,7 +59,14 @@ export async function listFlaggedImports() {
           },
         })
       : [];
-    return { flags, players };
+    const positions = await matchPositions(prisma, sessionIds);
+    return {
+      flags: flags.map((flag) => ({
+        ...flag,
+        position: positions.get(flag.matchId) ?? "Match removed",
+      })),
+      players,
+    };
   });
 
   if (!res.success)
@@ -99,14 +100,8 @@ async function correctStat(
  */
 async function correctPlayer(
   tx: Prisma.TransactionClient,
-  flag: {
-    id: number;
-    sessionId: number;
-    setIndex: number;
-    matchIndex: number;
-    playerId: number;
-  },
-  match: FlagTreeMatch,
+  flag: { id: number; sessionId: number; matchId: number; playerId: number },
+  match: FlagMatch,
   playerSessionId: number,
   value: string,
 ) {
@@ -148,8 +143,7 @@ async function correctPlayer(
   await tx.visionImportFlag.updateMany({
     where: {
       sessionId: flag.sessionId,
-      setIndex: flag.setIndex,
-      matchIndex: flag.matchIndex,
+      matchId: flag.matchId,
       playerId: flag.playerId,
       id: { not: flag.id },
     },
@@ -178,8 +172,7 @@ export async function resolveVisionFlag(
         select: {
           id: true,
           sessionId: true,
-          setIndex: true,
-          matchIndex: true,
+          matchId: true,
           playerId: true,
           field: true,
           readValue: true,
@@ -195,22 +188,27 @@ export async function resolveVisionFlag(
           "This session is already approved. Use an edit request to change it.",
         );
 
-      let correctedValue: string | undefined;
-      if (resolution.action === "correct") {
-        const tree = await loadFlagTree(tx, flag.sessionId);
-        const match = matchAt(tree, flag);
-        const playerSession = match?.playerSessions.find(
-          (ps) => ps.playerId === flag.playerId,
+      // Every action checks the flag still describes saved data: its own
+      // match (by id, never by position) still holds what vision read. Edits
+      // move or drop flags as they go, so this only fails if one slipped by.
+      const match = await tx.match.findFirst({
+        where: { matchId: flag.matchId, set: { sessionId: flag.sessionId } },
+        select: flagMatchSelect,
+      });
+      if (!match)
+        throw new FlagError(
+          "This match changed since import. Review it from Edit.",
         );
-        if (!match || !playerSession)
-          throw new FlagError("That player is no longer in this match.");
-        // The flag finds its match by position. If an edit changed this field
-        // or moved matches around, writing here could hit the wrong match.
-        if (!stillHoldsRead(flag, statsAt(tree, flag)))
-          throw new FlagError(
-            "This field changed since import. Review it from Edit.",
-          );
+      if (!stillHoldsRead(flag, statsIn(match, flag.playerId)))
+        throw new FlagError(
+          "This field changed since import. Review it from Edit.",
+        );
+      const playerSession = match.playerSessions.find(
+        (ps) => ps.playerId === flag.playerId,
+      );
 
+      let correctedValue: string | undefined;
+      if (resolution.action === "correct" && playerSession) {
         correctedValue =
           flag.field === PLAYER_NAME_FIELD
             ? await correctPlayer(

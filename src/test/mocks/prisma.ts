@@ -26,6 +26,8 @@ const mockPrisma = {
   },
   match: {
     create: vi.fn(async () => ({ matchId: 1 })),
+    findFirst: vi.fn(),
+    findMany: vi.fn(async () => []),
     update: vi.fn(async () => ({ matchId: 1 })),
     deleteMany: vi.fn(),
   },

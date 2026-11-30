@@ -5,11 +5,11 @@ import { listFlaggedImports, resolveVisionFlag } from "../visionFlags";
 
 const db = vi.mocked(prisma, { deep: true });
 
+/** Mark's place in match 31 was read as 2nd with low confidence. */
 const flag = (overrides: Record<string, unknown> = {}) => ({
   id: 5,
   sessionId: 10,
-  setIndex: 0,
-  matchIndex: 1,
+  matchId: 31,
   playerId: 1,
   field: "MK8_POS",
   readValue: "2",
@@ -20,36 +20,51 @@ const flag = (overrides: Record<string, unknown> = {}) => ({
 
 const place = (value: string) => [{ value, gameStat: { statName: "MK8_POS" } }];
 
-/** Session 10: one set whose second match has Mark (1, the winner, read 2nd) and Dylan (2). */
-const sessionTree = () => [
-  {
-    matches: [
-      { matchId: 30, matchWinners: [], playerSessions: [] },
-      {
-        matchId: 31,
-        matchWinners: [{ playerId: 1 }],
-        playerSessions: [
-          { playerSessionId: 40, playerId: 1, playerStats: place("2") },
-          { playerSessionId: 41, playerId: 2, playerStats: place("1") },
-        ],
-      },
-    ],
-  },
-];
+/** Match 31: Mark (1, the winner, 2nd as read) and Dylan (2). */
+const match31 = () => ({
+  matchId: 31,
+  matchWinners: [{ playerId: 1 }],
+  playerSessions: [
+    { playerSessionId: 40, playerId: 1, playerStats: place("2") },
+    { playerSessionId: 41, playerId: 2, playerStats: place("1") },
+  ],
+});
+
+const ACTIONS = [
+  ["Confirm", { action: "confirm" }],
+  ["Reject", { action: "reject" }],
+  ["Correct", { action: "correct", value: "1" }],
+] as const;
+
+/** Nothing about any match, stat or flag was written. */
+const expectNoWrites = () => {
+  expect(db.playerStat.updateMany).not.toHaveBeenCalled();
+  expect(db.playerSession.update).not.toHaveBeenCalled();
+  expect(db.match.update).not.toHaveBeenCalled();
+  expect(db.visionImportFlag.updateMany).not.toHaveBeenCalled();
+};
 
 beforeEach(() => {
   signInAs("admin");
   db.visionImportFlag.updateMany.mockResolvedValue({ count: 1 } as never);
-  db.gameSet.findMany.mockResolvedValue(sessionTree() as never);
+  db.visionImportFlag.findUnique.mockResolvedValue(flag() as never);
+  db.match.findFirst.mockResolvedValue(match31() as never);
 });
 
 describe("listFlaggedImports", () => {
-  it("lists open flags on sessions not yet approved", async () => {
-    db.visionImportFlag.findMany.mockResolvedValue([{ id: 5, sessionId: 10 }] as never);
+  it("lists open flags on sessions not yet approved, with each match's place in the session", async () => {
+    db.visionImportFlag.findMany.mockResolvedValue([{ id: 5, sessionId: 10, matchId: 31 }] as never);
+    db.gameSet.findMany.mockResolvedValue([
+      { sessionId: 10, matches: [{ matchId: 30 }] },
+      { sessionId: 10, matches: [{ matchId: 31 }, { matchId: 32 }] },
+    ] as never);
 
     const result = await listFlaggedImports();
 
     expect(result.error).toBeNull();
+    expect(result.data?.flags).toEqual([
+      expect.objectContaining({ id: 5, position: "Set 2, match 1" }),
+    ]);
     expect(db.visionImportFlag.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { status: "PENDING", session: { isApproved: false } },
@@ -62,9 +77,15 @@ describe("listFlaggedImports", () => {
 });
 
 describe("resolveVisionFlag", () => {
-  it("confirms a flag without touching the stats", async () => {
-    db.visionImportFlag.findUnique.mockResolvedValue(flag() as never);
+  it("looks the flag's match up by id within its own session", async () => {
+    await resolveVisionFlag(5, { action: "confirm" });
 
+    expect(db.match.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { matchId: 31, set: { sessionId: 10 } } }),
+    );
+  });
+
+  it("confirms a flag without touching the stats", async () => {
     expect(await resolveVisionFlag(5, { action: "confirm" })).toEqual({ error: null });
 
     expect(db.visionImportFlag.updateMany).toHaveBeenCalledWith({
@@ -78,8 +99,6 @@ describe("resolveVisionFlag", () => {
   });
 
   it("rejects a flag without touching the stats", async () => {
-    db.visionImportFlag.findUnique.mockResolvedValue(flag() as never);
-
     expect(await resolveVisionFlag(5, { action: "reject" })).toEqual({ error: null });
 
     expect(db.visionImportFlag.updateMany).toHaveBeenCalledWith(
@@ -89,7 +108,6 @@ describe("resolveVisionFlag", () => {
   });
 
   it("corrects a misread place on the flagged match's player", async () => {
-    db.visionImportFlag.findUnique.mockResolvedValue(flag() as never);
     db.playerStat.updateMany.mockResolvedValue({ count: 1 } as never);
 
     expect(await resolveVisionFlag(5, { action: "correct", value: " 01 " })).toEqual({ error: null });
@@ -106,15 +124,13 @@ describe("resolveVisionFlag", () => {
   });
 
   it("refuses a correction that isn't a whole number", async () => {
-    db.visionImportFlag.findUnique.mockResolvedValue(flag() as never);
-
     expect(await resolveVisionFlag(5, { action: "correct", value: "1st" })).toEqual({
       error: "Enter a whole number.",
     });
     expect(db.playerStat.updateMany).not.toHaveBeenCalled();
   });
 
-  it("moves a misread name's row, stats and match win to the right player", async () => {
+  it("moves a misread name's row, stats, match win and the match's other flags to the right player", async () => {
     db.visionImportFlag.findUnique.mockResolvedValue(
       flag({ field: "PLAYER_NAME", readValue: "Mark" }) as never,
     );
@@ -136,6 +152,10 @@ describe("resolveVisionFlag", () => {
         matchWinners: { disconnect: { playerId: 1 }, connect: { playerId: 3 } },
       },
     });
+    expect(db.visionImportFlag.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: 10, matchId: 31, playerId: 1, id: { not: 5 } },
+      data: { playerId: 3 },
+    });
     expect(db.visionImportFlag.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ status: "CORRECTED", correctedValue: "Ben" }),
@@ -155,52 +175,50 @@ describe("resolveVisionFlag", () => {
     expect(db.playerSession.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { sessionId: 10, playerId: 99 } }),
     );
-    expect(db.playerSession.update).not.toHaveBeenCalled();
-    expect(db.visionImportFlag.updateMany).not.toHaveBeenCalled();
-  });
-
-  it("won't correct a stat an edit already changed", async () => {
-    db.visionImportFlag.findUnique.mockResolvedValue(flag({ readValue: "7" }) as never);
-
-    expect(await resolveVisionFlag(5, { action: "correct", value: "1" })).toEqual({
-      error: "This field changed since import. Review it from Edit.",
-    });
-    expect(db.playerStat.updateMany).not.toHaveBeenCalled();
-    expect(db.visionImportFlag.updateMany).not.toHaveBeenCalled();
-  });
-
-  it("won't write to another match after an edit removed the flagged one", async () => {
-    // Flagged: Mark read 2nd in match 0. An edit then removed match 0, so
-    // position 0 is now the old second match, where Mark finished 4th.
-    db.visionImportFlag.findUnique.mockResolvedValue(flag({ matchIndex: 0 }) as never);
-    db.gameSet.findMany.mockResolvedValue([
-      {
-        matches: [
-          {
-            matchId: 32,
-            matchWinners: [{ playerId: 2 }],
-            playerSessions: [
-              { playerSessionId: 42, playerId: 1, playerStats: place("4") },
-              { playerSessionId: 43, playerId: 2, playerStats: place("1") },
-            ],
-          },
-        ],
-      },
-    ] as never);
-
-    expect(await resolveVisionFlag(5, { action: "correct", value: "1" })).toEqual({
-      error: "This field changed since import. Review it from Edit.",
-    });
-    expect(db.playerStat.updateMany).not.toHaveBeenCalled();
+    expectNoWrites();
   });
 
   it("won't move a row onto a player already in the match", async () => {
-    db.visionImportFlag.findUnique.mockResolvedValue(flag({ field: "PLAYER_NAME" }) as never);
+    db.visionImportFlag.findUnique.mockResolvedValue(
+      flag({ field: "PLAYER_NAME", readValue: "Mark" }) as never,
+    );
 
     expect(await resolveVisionFlag(5, { action: "correct", value: "2" })).toEqual({
       error: "That player is already in this match.",
     });
-    expect(db.playerSession.update).not.toHaveBeenCalled();
+    expectNoWrites();
+  });
+
+  describe("after an edit removed the flagged match", () => {
+    // Match 31 was deleted. The match now in its old spot still has Mark,
+    // 2nd, exactly as read, so a position-based lookup would act on it.
+    beforeEach(() => db.match.findFirst.mockResolvedValue(null));
+
+    it.each(ACTIONS)("%s touches no other match", async (_label, resolution) => {
+      for (const field of ["MK8_POS", "PLAYER_NAME"]) {
+        db.visionImportFlag.findUnique.mockResolvedValue(
+          flag({ field, readValue: field === "PLAYER_NAME" ? "Mark" : "2" }) as never,
+        );
+
+        expect(await resolveVisionFlag(5, resolution)).toEqual({
+          error: "This match changed since import. Review it from Edit.",
+        });
+      }
+      expectNoWrites();
+    });
+  });
+
+  describe("after an edit changed the flagged field", () => {
+    beforeEach(() =>
+      db.visionImportFlag.findUnique.mockResolvedValue(flag({ readValue: "7" }) as never),
+    );
+
+    it.each(ACTIONS)("%s changes nothing", async (_label, resolution) => {
+      expect(await resolveVisionFlag(5, resolution)).toEqual({
+        error: "This field changed since import. Review it from Edit.",
+      });
+      expectNoWrites();
+    });
   });
 
   it.each([
@@ -215,12 +233,10 @@ describe("resolveVisionFlag", () => {
     db.visionImportFlag.findUnique.mockResolvedValue(found as never);
 
     expect(await resolveVisionFlag(5, { action: "correct", value: "1" })).toEqual({ error });
-    expect(db.playerStat.updateMany).not.toHaveBeenCalled();
-    expect(db.visionImportFlag.updateMany).not.toHaveBeenCalled();
+    expectNoWrites();
   });
 
   it("loses a race with another reviewer instead of applying twice", async () => {
-    db.visionImportFlag.findUnique.mockResolvedValue(flag() as never);
     db.visionImportFlag.updateMany.mockResolvedValue({ count: 0 } as never);
 
     expect(await resolveVisionFlag(5, { action: "confirm" })).toEqual({
