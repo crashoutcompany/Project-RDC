@@ -228,6 +228,25 @@ describe("approveEditRequest", () => {
       expect(db.match.deleteMany).toHaveBeenCalledTimes(2);
     });
 
+    it("leaves a set a newer edit added alone when this proposal only changed one existing set", async () => {
+      db.session.findUnique.mockResolvedValue({
+        sessionId: 1,
+        gameId: 1,
+        date: new Date("2025-01-01"),
+        sets: [...twoSets, { ...existingSet, setId: 3 }],
+      } as never);
+      givenProposal(onlySecondSet);
+
+      expect(await approveEditRequest(5)).toEqual({ error: null });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.create).not.toHaveBeenCalled();
+      expect(db.gameSet.update.mock.calls).toEqual([
+        [{ where: { setId: 2 }, data: { setWinners: { set: [{ playerId: 2 }] } } }],
+      ]);
+      expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 2 } }]]);
+    });
+
     it("stamps an edited date on the sets it does not rewrite", async () => {
       givenProposal({ date: true, ...onlySecondSet });
 

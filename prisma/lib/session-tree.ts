@@ -148,13 +148,14 @@ function matchesExistingSets(existingSetIds: number[], sets: SetInput[]) {
  *
  * New sessions pass no options and every set is created. Edits pass the
  * session's current set ids as `replacingSetIds`: a proposal that maps 1:1
- * onto them keeps the sets and rebuilds their winners and matches; anything
- * else (sets added, removed or swapped) deletes every set and recreates them,
- * so no proposed set is silently skipped.
+ * onto them keeps the sets and rebuilds their winners and matches; a bare
+ * structural change (sets added, removed or swapped, with no `onlySetIds`)
+ * deletes every set and recreates them, so no proposed set is silently skipped.
  *
- * `onlySetIds` narrows the in-place case to the sets an edit actually
- * changed; the rest are left untouched, so a stale proposal for one set can't
- * overwrite newer edits to the others. It is ignored when sets are replaced.
+ * `onlySetIds` is the sets an edit actually changed. Those are patched (or
+ * created, if the id is new) and every other live set is left untouched, even
+ * when the live session has gained or lost sets since the proposal was stored.
+ * A stale one-set edit therefore cannot delete a set a newer approved edit added.
  */
 export async function writeSessionTree(
   tx: Prisma.TransactionClient,
@@ -165,12 +166,26 @@ export async function writeSessionTree(
     onlySetIds,
   }: { replacingSetIds?: number[]; onlySetIds?: number[] } = {},
 ) {
-  const inPlace =
-    !!replacingSetIds && matchesExistingSets(replacingSetIds, sets);
-  const toWrite =
-    inPlace && onlySetIds
-      ? sets.filter((set) => onlySetIds.includes(set.setId))
-      : sets;
+  const existing = new Set(replacingSetIds ?? []);
+  const named = onlySetIds
+    ? sets.filter((set) => onlySetIds.includes(set.setId))
+    : sets;
+  const toUpdate: SetInput[] = [];
+  const toCreate: SetInput[] = [];
+  let deleteAll = false;
+
+  if (!replacingSetIds) toCreate.push(...sets);
+  else if (onlySetIds) {
+    for (const set of named)
+      if (existing.has(set.setId)) toUpdate.push(set);
+      else toCreate.push(set);
+  } else if (matchesExistingSets(replacingSetIds, sets)) toUpdate.push(...sets);
+  else {
+    deleteAll = true;
+    toCreate.push(...sets);
+  }
+
+  const toWrite = [...toUpdate, ...toCreate];
   const gameStats = await loadGameStats(tx, session, toWrite);
   // Every stat of the session goes in with one insert at the end, instead of
   // one round trip per player per match.
@@ -186,31 +201,29 @@ export async function writeSessionTree(
       )),
     );
 
-  if (inPlace) {
-    for (const set of toWrite) {
-      await tx.gameSet.update({
-        where: { setId: set.setId },
-        data: { setWinners: { set: toRefs(set.setWinners) } },
-      });
-      await tx.match.deleteMany({ where: { setId: set.setId } });
-      await createMatchesOf(set, set.setId);
-    }
-  } else {
-    if (replacingSetIds)
-      await tx.gameSet.deleteMany({ where: { sessionId: session.sessionId } });
+  if (deleteAll)
+    await tx.gameSet.deleteMany({ where: { sessionId: session.sessionId } });
 
-    for (const set of sets) {
-      const { setId } = await tx.gameSet.create({
-        data: { sessionId: session.sessionId },
+  for (const set of toUpdate) {
+    await tx.gameSet.update({
+      where: { setId: set.setId },
+      data: { setWinners: { set: toRefs(set.setWinners) } },
+    });
+    await tx.match.deleteMany({ where: { setId: set.setId } });
+    await createMatchesOf(set, set.setId);
+  }
+
+  for (const set of toCreate) {
+    const { setId } = await tx.gameSet.create({
+      data: { sessionId: session.sessionId },
+    });
+    const setWinners = toRefs(set.setWinners);
+    if (setWinners.length > 0)
+      await tx.gameSet.update({
+        where: { setId },
+        data: { setWinners: { connect: setWinners } },
       });
-      const setWinners = toRefs(set.setWinners);
-      if (setWinners.length > 0)
-        await tx.gameSet.update({
-          where: { setId },
-          data: { setWinners: { connect: setWinners } },
-        });
-      await createMatchesOf(set, setId);
-    }
+    await createMatchesOf(set, setId);
   }
 
   if (stats.length > 0) await tx.playerStat.createMany({ data: stats });

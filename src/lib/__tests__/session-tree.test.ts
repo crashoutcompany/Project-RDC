@@ -243,14 +243,33 @@ describe("writeSessionTree", () => {
       expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 6 } }]]);
     });
 
-    it("still replaces every set when the structure changed, whatever onlySetIds says", async () => {
-      await writeSessionTree(tx, SESSION, [set(5), set(6)], {
-        replacingSetIds: [5],
+    it("rewrites only the named set when the live session has gained extra sets", async () => {
+      // A stale one-set edit must not delete a set a newer approved edit added.
+      await writeSessionTree(tx, SESSION, [set(5, 2), set(6)], {
+        replacingSetIds: [5, 6, 7],
         onlySetIds: [5],
       });
 
-      expect(db.gameSet.deleteMany).toHaveBeenCalledWith({ where: { sessionId: 10 } });
-      expect(db.gameSet.create).toHaveBeenCalledTimes(2);
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.create).not.toHaveBeenCalled();
+      expect(db.gameSet.update.mock.calls).toEqual([
+        [{ where: { setId: 5 }, data: { setWinners: { set: [{ playerId: 2 }] } } }],
+      ]);
+      expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 5 } }]]);
+    });
+
+    it("creates a newly named set without deleting the others", async () => {
+      await writeSessionTree(tx, SESSION, [set(5), set(99, 2)], {
+        replacingSetIds: [5],
+        onlySetIds: [99],
+      });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 5 } }),
+      );
+      expect(db.gameSet.create).toHaveBeenCalledTimes(1);
+      expect(db.match.create.mock.calls.map(([arg]) => arg.data.setId)).toEqual([20]);
     });
 
     it.each([
