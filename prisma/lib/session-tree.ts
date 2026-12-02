@@ -1,4 +1,5 @@
 import type { Prisma } from "@/generated/prisma/client";
+import { reconcileVisionFlags } from "./vision-flags";
 
 type PlayerRef = { playerId: number };
 
@@ -10,6 +11,8 @@ export type StatInput = {
 };
 
 export type MatchInput = {
+  /** The stored match an edit is replacing; lets vision flags follow it. */
+  matchId?: number;
   matchWinners?: PlayerRef[];
   playerSessions?: { playerId: number; playerStats?: StatInput[] }[];
 };
@@ -91,8 +94,8 @@ async function loadGameStats(
 }
 
 /**
- * Creates a set's matches and player sessions, and returns their stat rows
- * for the caller to insert in one batch.
+ * Creates a set's matches and player sessions. Returns their stat rows for
+ * the caller to insert in one batch, and the new match ids in input order.
  */
 async function createMatches(
   tx: Prisma.TransactionClient,
@@ -102,10 +105,12 @@ async function createMatches(
   gameStats: GameStatRef[],
 ) {
   const stats: Prisma.PlayerStatCreateManyInput[] = [];
+  const matchIds: number[] = [];
   for (const match of matches) {
     const { matchId } = await tx.match.create({
       data: { setId, matchWinners: { connect: toRefs(match.matchWinners) } },
     });
+    matchIds.push(matchId);
 
     for (const ps of match.playerSessions ?? []) {
       const { playerSessionId } = await tx.playerSession.create({
@@ -128,7 +133,7 @@ async function createMatches(
         });
     }
   }
-  return stats;
+  return { stats, matchIds };
 }
 
 /** True when the proposal maps 1:1 onto the session's existing sets. */
@@ -151,6 +156,10 @@ function matchesExistingSets(existingSetIds: number[], sets: SetInput[]) {
  * onto them keeps the sets and rebuilds their winners and matches; a bare
  * structural change (sets added, removed or swapped, with no `onlySetIds`)
  * deletes every set and recreates them, so no proposed set is silently skipped.
+ *
+ * Edits also move open vision flags to their match's new id, or drop the
+ * ones whose match or field changed (see `reconcileVisionFlags`). Returns the
+ * new match ids by position in `sets`, so a new session can place its flags.
  *
  * `onlySetIds` is the sets an edit actually changed. Those are patched (or
  * created, if the id is new) and every other live set is left untouched, even
@@ -190,16 +199,19 @@ export async function writeSessionTree(
   // Every stat of the session goes in with one insert at the end, instead of
   // one round trip per player per match.
   const stats: Prisma.PlayerStatCreateManyInput[] = [];
-  const createMatchesOf = async (set: SetInput, setId: number) =>
-    stats.push(
-      ...(await createMatches(
-        tx,
-        session,
-        setId,
-        set.matches ?? [],
-        gameStats,
-      )),
-    );
+  // New match ids by position in `sets`; undefined for a set left untouched.
+  const matchIds: (number[] | undefined)[] = sets.map(() => undefined);
+  // Each replaced match's old id -> its new id, for moving vision flags.
+  const remap = new Map<number, number>();
+  const createMatchesOf = async (set: SetInput, setId: number) => {
+    const matches = set.matches ?? [];
+    const created = await createMatches(tx, session, setId, matches, gameStats);
+    stats.push(...created.stats);
+    matchIds[sets.indexOf(set)] = created.matchIds;
+    matches.forEach((match, index) => {
+      if (match.matchId) remap.set(match.matchId, created.matchIds[index]);
+    });
+  };
 
   if (deleteAll)
     await tx.gameSet.deleteMany({ where: { sessionId: session.sessionId } });
@@ -227,4 +239,9 @@ export async function writeSessionTree(
   }
 
   if (stats.length > 0) await tx.playerStat.createMany({ data: stats });
+
+  // An edit recreated this session's matches: move open vision flags to
+  // their match's new id, or drop them. New sessions save their flags after.
+  if (replacingSetIds) await reconcileVisionFlags(tx, session.sessionId, remap);
+  return { matchIds };
 }
