@@ -243,6 +243,22 @@ describe("writeSessionTree", () => {
       expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 6 } }]]);
     });
 
+    it("patches only the named set when the proposal also carries an unnamed set", async () => {
+      // onlySetIds wins over a structural mismatch: set 6 is in the proposal
+      // but not named, so it is neither created nor a reason to replace set 5.
+      await writeSessionTree(tx, SESSION, [set(5), set(6)], {
+        replacingSetIds: [5],
+        onlySetIds: [5],
+      });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.create).not.toHaveBeenCalled();
+      expect(db.gameSet.update.mock.calls).toEqual([
+        [{ where: { setId: 5 }, data: { setWinners: { set: [{ playerId: 1 }] } } }],
+      ]);
+      expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 5 } }]]);
+    });
+
     it("rewrites only the named set when the live session has gained extra sets", async () => {
       // A stale one-set edit must not delete a set a newer approved edit added.
       await writeSessionTree(tx, SESSION, [set(5, 2), set(6)], {
