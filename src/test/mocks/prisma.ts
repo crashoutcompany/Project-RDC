@@ -59,7 +59,7 @@ const mockPrisma = {
     findFirst: vi.fn(),
     deleteMany: vi.fn(),
   },
-  feedback: { create: vi.fn() },
+  feedback: { create: vi.fn(), findMany: vi.fn(async () => []), deleteMany: vi.fn() },
   visionImportFlag: {
     findMany: vi.fn(async () => []),
     findUnique: vi.fn(),
