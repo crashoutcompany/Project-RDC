@@ -297,8 +297,10 @@ describe("submitSession", () => {
     const form = mk8SessionForm();
     const dirtyFields = { sessionName: true };
 
-    expect(await submitSession("edit", form, { sessionId: 7, dirtyFields })).toBeNull();
-    expect(createSessionEditRequest).toHaveBeenCalledWith(7, form, dirtyFields);
+    expect(
+      await submitSession("edit", form, { sessionId: 7, dirtyFields, baseSetIds: [1] }),
+    ).toBeNull();
+    expect(createSessionEditRequest).toHaveBeenCalledWith(7, form, dirtyFields, [1]);
     expect(insertNewSessionFromAdmin).not.toHaveBeenCalled();
   });
 
