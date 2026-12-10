@@ -117,7 +117,7 @@
     "openai": "^7.32.0",
     "postcss": "^8.5.32",
     "prettier": "^3.8.1",
-    "prettier-plugin-tailwindcss": "^0.6.12",
+    "prettier-plugin-tailwindcss": "^0.8.1",
     "prisma": "^7.10.1",
     "prisma-json-types-generator": "^5.1.1",
     "react-doctor": "^0.9.23",
