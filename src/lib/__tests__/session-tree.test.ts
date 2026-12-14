@@ -288,6 +288,27 @@ describe("writeSessionTree", () => {
       expect(db.match.create.mock.calls.map(([arg]) => arg.data.setId)).toEqual([20]);
     });
 
+    it("creates an added set that reused a live id instead of overwriting that set", async () => {
+      // Form used set count+1, so the new set collided with live set 3.
+      const added = set(3, 2);
+      await writeSessionTree(tx, SESSION, [set(3), set(4), added], {
+        replacingSetIds: [3, 4],
+        onlySetIds: [3],
+      });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.match.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 3 } }),
+      );
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 4 } }),
+      );
+      expect(db.gameSet.create).toHaveBeenCalledTimes(1);
+      expect(db.match.create.mock.calls.map(([arg]) => arg.data.setId)).toEqual([20]);
+      expect(db.playerStat.createMany.mock.calls[0][0]?.data).toHaveLength(4);
+    });
+
     it.each([
       ["a set was added", [set(5), set(6)], [5]],
       ["a set was removed", [set(5)], [5, 6]],
