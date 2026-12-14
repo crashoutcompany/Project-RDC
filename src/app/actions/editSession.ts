@@ -6,11 +6,14 @@ import { requireAdmin } from "@/lib/auth/require-admin";
 import { errorCodes } from "@/lib/constants";
 import { revalidateSessionData } from "@/lib/revalidate";
 import { UseFormReturn } from "react-hook-form";
+import { z } from "zod";
 import { FormValues, formSchema } from "../(routes)/admin/_utils/form-helpers";
 import { Prisma } from "@/generated/prisma/client";
 import { hasChanges, parseProposedData } from "@/lib/proposed-data";
 
 type CreateEditResult = { error: string | null };
+
+const baseSetIdsSchema = z.array(z.number().int().positive()).optional();
 
 export type ProposedData = {
   proposedData: FormValues;
@@ -42,13 +45,17 @@ export async function createSessionEditRequest(
   if (!parsed.success)
     return { error: "Invalid session data. Please review the form." };
 
+  const parsedBaseSetIds = baseSetIdsSchema.safeParse(baseSetIds);
+  if (!parsedBaseSetIds.success)
+    return { error: "Invalid session data. Please review the form." };
+
   try {
     // Store the object itself (Dates become ISO strings, as before).
     const json = JSON.parse(
       JSON.stringify({
         proposedData: parsed.data,
         dirtyFields: dirtyFields,
-        ...(baseSetIds && { baseSetIds }),
+        ...(parsedBaseSetIds.data && { baseSetIds: parsedBaseSetIds.data }),
       }),
     ) as Prisma.InputJsonObject;
     const res = await handlePrismaOperation((prisma) =>

@@ -71,6 +71,21 @@ describe("createSessionEditRequest", () => {
     expect(db.sessionEditRequest.create).not.toHaveBeenCalled();
   });
 
+  it.each([[[0]], [[-1]], [[1.5]], [["1"]]])(
+    "rejects malformed baseSetIds %j without storing anything",
+    async (baseSetIds) => {
+      expect(
+        await createSessionEditRequest(
+          1,
+          mk8SessionForm(),
+          { sessionName: true },
+          baseSetIds as never,
+        ),
+      ).toEqual({ error: "Invalid session data. Please review the form." });
+      expect(db.sessionEditRequest.create).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects a proposal that fails the form schema", async () => {
     // Mario Kart matches must have exactly one winner.
     const invalid = mk8SessionForm();
