@@ -258,6 +258,84 @@ describe("approveEditRequest", () => {
       });
       expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 2 } }]]);
     });
+
+    it("creates an added set without rewriting the existing ones", async () => {
+      db.session.findUnique.mockResolvedValue({
+        sessionId: 1,
+        gameId: 1,
+        date: new Date("2025-01-01"),
+        sets: [
+          { ...existingSet, setId: 3 },
+          { ...existingSet, setId: 4 },
+        ],
+      } as never);
+      db.sessionEditRequest.findUnique.mockResolvedValue({
+        id: 5,
+        sessionId: 1,
+        status: "PENDING",
+        proposedData: {
+          proposedData: mk8SessionForm([
+            mk8Set(3, MARK),
+            mk8Set(4, MARK),
+            mk8Set(5, DES),
+          ]),
+          dirtyFields: {
+            sets: [{}, {}, { setWinners: [{ playerId: true }] }],
+          },
+        },
+      } as never);
+
+      expect(await approveEditRequest(5)).toEqual({ error: null });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.match.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 3 } }),
+      );
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 4 } }),
+      );
+      expect(db.gameSet.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("creates an added set that reused a live id instead of overwriting that set", async () => {
+      db.session.findUnique.mockResolvedValue({
+        sessionId: 1,
+        gameId: 1,
+        date: new Date("2025-01-01"),
+        sets: [
+          { ...existingSet, setId: 3 },
+          { ...existingSet, setId: 4 },
+        ],
+      } as never);
+      db.sessionEditRequest.findUnique.mockResolvedValue({
+        id: 5,
+        sessionId: 1,
+        status: "PENDING",
+        proposedData: {
+          // The form counted two sets and gave the new one id 3.
+          proposedData: mk8SessionForm([
+            mk8Set(3, MARK),
+            mk8Set(4, MARK),
+            mk8Set(3, DES),
+          ]),
+          dirtyFields: {
+            sets: [{}, {}, { setWinners: [{ playerId: true }] }],
+          },
+        },
+      } as never);
+
+      expect(await approveEditRequest(5)).toEqual({ error: null });
+
+      expect(db.match.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 3 } }),
+      );
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 4 } }),
+      );
+      expect(db.gameSet.create).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("moves the existing stats to an edited date without rewriting the sets", async () => {
