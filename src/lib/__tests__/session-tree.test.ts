@@ -274,6 +274,48 @@ describe("writeSessionTree", () => {
       expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 5 } }]]);
     });
 
+    it("deletes removed sets without touching extra live sets", async () => {
+      // RHF reports the set that shifted into the removed index as dirty, so
+      // onlySetIds names 7; 6 is the one the editor dropped; 8 was added later.
+      await writeSessionTree(tx, SESSION, [set(5), set(7)], {
+        replacingSetIds: [5, 6, 7, 8],
+        onlySetIds: [7],
+        removedSetIds: [6],
+      });
+
+      expect(db.gameSet.deleteMany).toHaveBeenCalledWith({
+        where: { sessionId: 10, setId: { in: [6] } },
+      });
+      expect(db.gameSet.update.mock.calls).toEqual([
+        [{ where: { setId: 7 }, data: { setWinners: { set: [{ playerId: 1 }] } } }],
+      ]);
+      expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 7 } }]]);
+    });
+
+    it("deletes a removed last set when no remaining set is named", async () => {
+      await writeSessionTree(tx, SESSION, [set(5), set(6)], {
+        replacingSetIds: [5, 6, 7],
+        onlySetIds: [],
+        removedSetIds: [7],
+      });
+
+      expect(db.gameSet.deleteMany).toHaveBeenCalledWith({
+        where: { sessionId: 10, setId: { in: [7] } },
+      });
+      expect(db.gameSet.update).not.toHaveBeenCalled();
+      expect(db.match.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("does not delete a removed id that is no longer live", async () => {
+      await writeSessionTree(tx, SESSION, [set(5)], {
+        replacingSetIds: [5],
+        onlySetIds: [],
+        removedSetIds: [6],
+      });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+    });
+
     it("creates a newly named set without deleting the others", async () => {
       await writeSessionTree(tx, SESSION, [set(5), set(99, 2)], {
         replacingSetIds: [5],
