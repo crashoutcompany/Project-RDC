@@ -35,12 +35,16 @@ describe("sessionToFormValues", () => {
         setId: 11,
         setWinners: [MARK],
         matches: [
-          { matchWinners: [MARK], playerSessions: [plays(MARK, "1"), plays(DYLAN, "2")] },
-          { matchWinners: [BEN], playerSessions: [plays(BEN, "1"), plays(MARK, "3")] },
+          { matchId: 21, matchWinners: [MARK], playerSessions: [plays(MARK, "1"), plays(DYLAN, "2")] },
+          { matchId: 22, matchWinners: [BEN], playerSessions: [plays(BEN, "1"), plays(MARK, "3")] },
         ],
       },
     ],
   } as unknown as Stored;
+
+  it("keeps each match's id, so an edit can carry vision flags to the recreated match", () => {
+    expect(sessionToFormValues(stored).sets[0].matches.map((match) => match.matchId)).toEqual([21, 22]);
+  });
 
   it("maps a stored session onto the form, keeping its id", () => {
     const values = sessionToFormValues(stored);
@@ -56,6 +60,7 @@ describe("sessionToFormValues", () => {
       setWinners: [MARK],
       matches: [
         {
+          matchId: 21,
           matchWinners: [MARK],
           playerSessions: [
             { playerId: 1, playerSessionName: "Mark", playerStats: [{ statId: 1, stat: "MK8_POS", statValue: "1" }] },
@@ -99,6 +104,31 @@ describe("visionResultToMatch", () => {
     const match = visionResultToMatch([{ name: "", stats }]);
 
     expect(match.playerSessions[0]).toMatchObject({ playerId: 0, playerSessionName: "Unknown Player" });
+  });
+
+  it("carries low-confidence fields with the values they were imported as", () => {
+    const match = visionResultToMatch([
+      {
+        playerId: 1,
+        name: "Mark",
+        stats,
+        lowConfidence: [
+          { field: "MK8_POS", confidence: 0.5 },
+          { field: "PLAYER_NAME", confidence: 0.6 },
+        ],
+      },
+      // An unidentified row isn't saved, so it can't be reviewed.
+      { name: "???", stats, lowConfidence: [{ field: "MK8_POS", confidence: 0.1 }] },
+    ]);
+
+    expect(match.visionFlags).toEqual([
+      { playerId: 1, field: "MK8_POS", value: "2", confidence: 0.5 },
+      { playerId: 1, field: "PLAYER_NAME", value: "Mark", confidence: 0.6 },
+    ]);
+  });
+
+  it("adds no flags to a confident import", () => {
+    expect(visionResultToMatch([{ playerId: 1, name: "Mark", stats }])).not.toHaveProperty("visionFlags");
   });
 });
 

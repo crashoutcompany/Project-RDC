@@ -18,6 +18,7 @@ import { revalidateSessionData } from "@/lib/revalidate";
 import { PostHogEvents } from "@/posthog/events";
 import { generateMvpForSession } from "@/lib/mvp/generate";
 import { MVP_GAMES } from "@/lib/mvp/process-sets";
+import { collectImportFlags } from "@/lib/vision/import-flags";
 
 export async function approveSession(sessionId: number) {
   try {
@@ -183,7 +184,7 @@ export const insertNewSessionFromAdmin = async (
         },
       });
 
-      await writeSessionTree(
+      const { matchIds } = await writeSessionTree(
         tx,
         {
           sessionId,
@@ -192,6 +193,18 @@ export const insertNewSessionFromAdmin = async (
         },
         validatedSession.sets,
       );
+
+      // Low-confidence vision reads go to the review queue, tied to the match
+      // rows just written. A warning only: approval never reads them.
+      const flags = collectImportFlags(validatedSession.sets);
+      if (flags.length > 0)
+        await tx.visionImportFlag.createMany({
+          data: flags.map(({ setIndex, matchIndex, ...flag }) => ({
+            ...flag,
+            sessionId,
+            matchId: matchIds[setIndex]![matchIndex],
+          })),
+        });
     }, SESSION_TX_OPTIONS);
 
     after(() => logFormSuccess("ADMIN_FORM", user));

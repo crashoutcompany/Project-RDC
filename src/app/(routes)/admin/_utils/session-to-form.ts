@@ -45,6 +45,7 @@ export function sessionToFormValues(session: StoredSession): FormValues {
       setId: set.setId,
       setWinners: set.setWinners.map(toPlayer),
       matches: set.matches.map((match) => ({
+        matchId: match.matchId,
         matchWinners: match.matchWinners.map(toPlayer),
         playerSessions: match.playerSessions.map(({ player, playerStats }) => ({
           playerId: player.playerId,

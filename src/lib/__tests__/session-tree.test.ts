@@ -243,14 +243,49 @@ describe("writeSessionTree", () => {
       expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 6 } }]]);
     });
 
-    it("still replaces every set when the structure changed, whatever onlySetIds says", async () => {
+    it("patches only the named set when the proposal also carries an unnamed set", async () => {
+      // onlySetIds wins over a structural mismatch: set 6 is in the proposal
+      // but not named, so it is neither created nor a reason to replace set 5.
       await writeSessionTree(tx, SESSION, [set(5), set(6)], {
         replacingSetIds: [5],
         onlySetIds: [5],
       });
 
-      expect(db.gameSet.deleteMany).toHaveBeenCalledWith({ where: { sessionId: 10 } });
-      expect(db.gameSet.create).toHaveBeenCalledTimes(2);
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.create).not.toHaveBeenCalled();
+      expect(db.gameSet.update.mock.calls).toEqual([
+        [{ where: { setId: 5 }, data: { setWinners: { set: [{ playerId: 1 }] } } }],
+      ]);
+      expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 5 } }]]);
+    });
+
+    it("rewrites only the named set when the live session has gained extra sets", async () => {
+      // A stale one-set edit must not delete a set a newer approved edit added.
+      await writeSessionTree(tx, SESSION, [set(5, 2), set(6)], {
+        replacingSetIds: [5, 6, 7],
+        onlySetIds: [5],
+      });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.create).not.toHaveBeenCalled();
+      expect(db.gameSet.update.mock.calls).toEqual([
+        [{ where: { setId: 5 }, data: { setWinners: { set: [{ playerId: 2 }] } } }],
+      ]);
+      expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 5 } }]]);
+    });
+
+    it("creates a newly named set without deleting the others", async () => {
+      await writeSessionTree(tx, SESSION, [set(5), set(99, 2)], {
+        replacingSetIds: [5],
+        onlySetIds: [99],
+      });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 5 } }),
+      );
+      expect(db.gameSet.create).toHaveBeenCalledTimes(1);
+      expect(db.match.create.mock.calls.map(([arg]) => arg.data.setId)).toEqual([20]);
     });
 
     it.each([
@@ -277,5 +312,92 @@ describe("writeSessionTree", () => {
       expect(db.match.deleteMany).not.toHaveBeenCalled();
       expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("vision flags after an edit", () => {
+  const goals = (value: string) => [{ value, gameStat: { statName: "RL_GOALS" } }];
+  const savedFlag = (id: number, matchId: number, overrides: Record<string, unknown> = {}) => ({
+    id,
+    matchId,
+    playerId: 1,
+    field: "RL_GOALS",
+    readValue: "3",
+    ...overrides,
+  });
+  /** A stored match as the reconcile step reads it back. */
+  const stored = (matchId: number, markGoals = "3") => ({
+    matchId,
+    matchWinners: [],
+    playerSessions: [
+      { playerSessionId: 40, playerId: 1, playerStats: goals(markGoals) },
+      { playerSessionId: 41, playerId: 2, playerStats: goals("1") },
+    ],
+  });
+  /** set(5), with its one match marked as the edit of stored match `matchId`. */
+  const editing = (matchId?: number): SetInput => {
+    const base = set(5);
+    return { ...base, matches: [{ ...base.matches![0], matchId }] };
+  };
+
+  it("follows each flag's own match, not its old position, when an edit removes a match", async () => {
+    // Before: match 7 then match 8, Mark scoring 3 in both. The edit removes
+    // match 7 and keeps match 8, which is recreated as match 30 and now sits
+    // where match 7 was, with the same player and the same value.
+    db.visionImportFlag.findMany.mockResolvedValue([
+      savedFlag(1, 7), // match removed: dropped, although the new first match still reads 3
+      savedFlag(2, 7, { field: "PLAYER_NAME", readValue: "Mark" }), // same: dropped
+      savedFlag(3, 8), // follows its match to 30
+      savedFlag(4, 8, { readValue: "5" }), // the edit changed it: dropped
+      savedFlag(5, 8, { field: "PLAYER_NAME", playerId: 2, readValue: "Dylan" }), // follows to 30
+    ] as never);
+    db.match.findMany.mockResolvedValue([stored(30)] as never);
+
+    await writeSessionTree(tx, SESSION, [editing(8)], { replacingSetIds: [5] });
+
+    expect(db.visionImportFlag.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { sessionId: 10, status: { in: ["PENDING", "REJECTED"] } },
+      }),
+    );
+    expect(db.match.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { set: { sessionId: 10 } } }),
+    );
+    expect(db.visionImportFlag.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: [1, 2, 4] } },
+    });
+    expect(db.visionImportFlag.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.visionImportFlag.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: [3, 5] } },
+      data: { matchId: 30 },
+    });
+  });
+
+  it("drops flags in a rewritten set when the edit form didn't say which match was which", async () => {
+    // An older proposal with no match ids: the flag can't be placed.
+    db.visionImportFlag.findMany.mockResolvedValue([savedFlag(1, 8)] as never);
+    db.match.findMany.mockResolvedValue([stored(30)] as never);
+
+    await writeSessionTree(tx, SESSION, [editing()], { replacingSetIds: [5] });
+
+    expect(db.visionImportFlag.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [1] } } });
+    expect(db.visionImportFlag.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("leaves a flag on a match the edit didn't touch, even if a proposal names it", async () => {
+    db.visionImportFlag.findMany.mockResolvedValue([savedFlag(1, 50)] as never);
+    db.match.findMany.mockResolvedValue([stored(30), stored(50)] as never);
+
+    await writeSessionTree(tx, SESSION, [editing(50)], { replacingSetIds: [5] });
+
+    expect(db.visionImportFlag.deleteMany).not.toHaveBeenCalled();
+    expect(db.visionImportFlag.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("returns the new match ids by position, so a new session can place its flags", async () => {
+    const { matchIds } = await writeSessionTree(tx, SESSION, [set(1), set(2, 2)]);
+
+    expect(matchIds).toEqual([[30], [31]]);
+    expect(db.visionImportFlag.findMany).not.toHaveBeenCalled();
   });
 });
