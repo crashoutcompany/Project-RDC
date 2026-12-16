@@ -1,9 +1,18 @@
 import fs from "fs";
-import OpenAI from "openai";
+import { createGoogleGenerativeAI, type GoogleProvider } from "@ai-sdk/google";
+import { experimental_decide as decide, Experimental_DecisionRefusalError } from "ai";
 import { classificationOf, withRetry } from "@/lib/vision/api-errors";
 import type { FrameRecord } from "../types";
 
-export const DECISIONS_MODEL = "gpt-6-luna";
+export const DECISIONS_MODEL = "gemini-decision-2";
+
+/** A Gemini Decisions model, as built by `createDecisionsModel`. */
+export type DecisionsModel = ReturnType<GoogleProvider["decisionModel"]>;
+
+/** Reads `GOOGLE_GENERATIVE_AI_API_KEY` from the environment on the first request. */
+export function createDecisionsModel(): DecisionsModel {
+  return createGoogleGenerativeAI().decisionModel(DECISIONS_MODEL);
+}
 
 export interface PredicateQuestion {
   name: string;
@@ -11,40 +20,57 @@ export interface PredicateQuestion {
 }
 
 /**
+ * Gemini rejects a prompt it won't look at (safety block) with a 400 and one of
+ * these codes. That says nothing about the key, quota or request shape, so it
+ * counts as "no answer for this frame", not as a reason to stop the run.
+ */
+const BLOCKED_PROMPT = /\b(safety|image_safety|prohibited_content|blocklist|content_blocked)\b/i;
+
+/**
  * One Decisions call, one or more yes/no questions about the same image.
- * A single-question response with no `name` still answers that question, so
- * older cached clients and tests keep working.
+ * Each answer is the probability the question is true, or null if Gemini
+ * refused or blocked the image.
  */
 export async function askPredicates(
-  client: OpenAI,
+  model: DecisionsModel,
   imageBase64: string,
   questions: PredicateQuestion[],
 ): Promise<{ probabilities: Record<string, number | null>; inputTokens: number; outputTokens: number }> {
-  const decision = await withRetry(() =>
-    client.decisions.create({
-      model: DECISIONS_MODEL,
-      input: [
-        {
-          role: "user",
-          content: [{ type: "input_image", image_url: `data:image/jpeg;base64,${imageBase64}` }],
-        },
-      ],
-      questions: questions.map((q) => ({ type: "predicate" as const, name: q.name, instructions: q.instructions })),
-    }),
-  );
-  const probabilities: Record<string, number | null> = {};
-  for (const q of questions) {
-    const named = decision.answers.find((a) => a.name === q.name);
-    const answer = named ?? (questions.length === 1 ? decision.answers[0] : undefined);
-    probabilities[q.name] = answer?.type === "predicate" ? answer.probability : null;
+  try {
+    const decision = await withRetry(() =>
+      decide({
+        model,
+        state: [{ type: "file", mediaType: "image/jpeg", data: imageBase64 }],
+        questions: Object.fromEntries(
+          questions.map((q) => [q.name, { type: "boolean" as const, instructions: q.instructions }]),
+        ),
+        // withRetry owns retries, so the SDK's own (default 2) don't multiply them.
+        maxRetries: 0,
+      }),
+    );
+    const probabilities: Record<string, number | null> = {};
+    for (const q of questions) probabilities[q.name] = decision.answers[q.name].probability;
+    return {
+      probabilities,
+      inputTokens: decision.usage.inputTokens ?? 0,
+      outputTokens: decision.usage.outputTokens ?? 0,
+    };
+  } catch (err) {
+    if (!isRefusal(err)) throw err;
+    return {
+      probabilities: Object.fromEntries(questions.map((q) => [q.name, null])),
+      inputTokens: 0,
+      outputTokens: 0,
+    };
   }
-  return {
-    probabilities,
-    inputTokens: decision.usage.input_tokens,
-    outputTokens: decision.usage.output_tokens,
-  };
 }
-/** Input tokens only; Decisions doesn't bill output. */
+
+function isRefusal(err: unknown): boolean {
+  if (Experimental_DecisionRefusalError.isInstance(err)) return true;
+  const e = err as { statusCode?: number; responseBody?: string } | null;
+  return e?.statusCode === 400 && BLOCKED_PROMPT.test(e.responseBody ?? "");
+}
+/** $ per 1M input tokens. Decisions generates no text, so output tokens are always 0 and aren't billed. */
 export const DECISIONS_INPUT_PER_M = 0.1;
 
 /** Probability at which a frame counts as a scoreboard (13/13, 0 false positives in the benchmark). */
@@ -53,6 +79,12 @@ export const DECISIONS_THRESHOLD = 0.5;
 const MAX_CONSECUTIVE_FAILURES = 3;
 
 export interface FrameVerdict {
+  /**
+   * Model that gave the answer. Verdicts from any other model (or from before
+   * this field existed, i.e. OpenAI's) are never reused, since probabilities
+   * aren't comparable across models.
+   */
+  model: string;
   frameId: number;
   startedAt: string;
   timestampSec: number;
@@ -79,21 +111,22 @@ export interface DecisionsRun {
  * another finder.
  *
  * Verdicts append to `logPath`, so an interrupted run resumes and only frames
- * without an answer are asked again.
+ * without an answer from `DECISIONS_MODEL` are asked again. Rows from another
+ * model are skipped on load, so switching models re-asks every frame.
  */
 export async function decideFrames(
   frames: FrameRecord[],
   question: string,
-  opts: { logPath: string; concurrency: number; client?: OpenAI },
+  opts: { logPath: string; concurrency: number; model?: DecisionsModel },
 ): Promise<DecisionsRun> {
   const done = new Map<number, FrameVerdict>();
   if (fs.existsSync(opts.logPath))
     for (const line of fs.readFileSync(opts.logPath, "utf8").split("\n").filter(Boolean)) {
       const v = JSON.parse(line) as FrameVerdict;
-      done.set(v.frameId, v);
+      if (v.model === DECISIONS_MODEL) done.set(v.frameId, v);
     }
   const todo = frames.filter((f) => !answered(done.get(f.frameId)));
-  const client = opts.client ?? new OpenAI({ maxRetries: 0 });
+  const model = opts.model ?? createDecisionsModel();
   const log = fs.openSync(opts.logPath, "a");
   let next = 0;
   let finished = 0;
@@ -108,11 +141,12 @@ export async function decideFrames(
       const t0 = performance.now();
       let verdict: FrameVerdict;
       try {
-        const decision = await askPredicates(client, image, [
+        const decision = await askPredicates(model, image, [
           { name: "is_scoreboard", instructions: question },
         ]);
         const probability = decision.probabilities.is_scoreboard;
         verdict = {
+          model: DECISIONS_MODEL,
           frameId: frame.frameId,
           startedAt,
           timestampSec: frame.timestampSec,
@@ -126,6 +160,7 @@ export async function decideFrames(
       } catch (err) {
         const classified = classificationOf(err);
         verdict = {
+          model: DECISIONS_MODEL,
           frameId: frame.frameId,
           startedAt,
           timestampSec: frame.timestampSec,
