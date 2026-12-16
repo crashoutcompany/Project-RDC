@@ -41,7 +41,8 @@ export async function findScoreboards(args: {
 
   const question = specForGameId(profile.gameId)?.finderQuestion;
   if (!question) return fallBack(args, frames, `no Decisions question for ${profile.id}`);
-  if (!process.env.OPENAI_API_KEY) return fallBack(args, frames, "OPENAI_API_KEY is not set");
+  if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY)
+    return fallBack(args, frames, "GOOGLE_GENERATIVE_AI_API_KEY is not set");
 
   const run = await decideFrames(frames, question, {
     logPath: path.join(workDir, "decisions.jsonl"),

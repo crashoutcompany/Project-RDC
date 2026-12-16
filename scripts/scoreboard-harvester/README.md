@@ -4,21 +4,21 @@ Turns RDC stream VODs into **draft sessions**. It finds every end-of-match score
 
 ```text
 Google Sheet "Truth" ─► yt-dlp (video only) ─► ffmpeg keyframes ─► finder ─► dedup
-   (uploads not yet in DB)                         Decisions API (falls back to local OCR)
+   (uploads not yet in DB)                         Gemini Decisions API (falls back to local OCR)
         ─► reader ─► game processor ─► sets ─► unapproved session
            Gemini 3.8 Flash (falls back to Azure)
 ```
 
 | Step   | Default                       | Fallback, on errors                  | Flag                          |
 | ------ | ----------------------------- | ------------------------------------ | ----------------------------- |
-| Find   | Decisions API (`gpt-6-luna`)  | Local OCR keyword gate (RapidOCR, or Apple Vision on macOS), for the frames Decisions couldn't answer | `--finder decisions\|ocr` |
+| Find   | Gemini Decisions API (`gemini-decision-2`) | Local OCR keyword gate (RapidOCR, or Apple Vision on macOS), for the frames Decisions couldn't answer | `--finder decisions\|ocr` |
 | Read   | Gemini 3.8 Flash              | Azure's per-game model               | `--reader gemini\|azure`       |
 
 The admin form only reads (admins upload the screenshots): Gemini, falling back to Azure.
 
 Errors are handled the same way everywhere (`src/lib/vision/api-errors.ts`). Rate limits (429), 5xx, timeouts and dropped connections are retried twice with backoff, honoring `Retry-After`. Bad keys, exhausted quota, bad requests and unusable output skip straight to the fallback. Decisions also gives up after 3 frames in a row fail, and hands the rest of the video to local OCR.
 
-`--batch` is for bulk runs. Gemini reads every scoreboard in the run through its Batch API: half price, no minimum size, usually minutes but up to 24 h. Scoreboards the batch can't answer are read the normal way, fallback included. Decisions has no batch API, so `--batch` just raises its concurrency from 4 to 12.
+`--batch` is for bulk runs. Gemini reads every scoreboard in the run through its Batch API: half price, no minimum size, usually minutes but up to 24 h. Scoreboards the batch can't answer are read the normal way, fallback included. Gemini Decisions has no Batch API either, so `--batch` just raises its concurrency from 4 to 12.
 
 It runs on a Raspberry Pi 5, Linux, or macOS. The weekly job is a single command you put on a timer.
 
@@ -38,8 +38,7 @@ Create `.env.harvester.local` in the repo root (gitignored):
 
 ```bash
 DATABASE_URL=...                       # the DB drafts are saved to (production)
-GOOGLE_GENERATIVE_AI_API_KEY=...       # Gemini (reader); same as the app
-OPENAI_API_KEY=...                     # Decisions API (finder)
+GOOGLE_GENERATIVE_AI_API_KEY=...       # Gemini: reader and Decisions finder; same as the app
 DOCUMENT_INTELLIGENCE_ENDPOINT=...     # Azure (reader fallback); same as the app
 DOCUMENT_INTELLIGENCE_API_KEY=...
 SHEET_ID=...                           # the "Truth" sheet
@@ -88,7 +87,7 @@ Unknown gamertags are dropped: the processors map gamertags to members via `PLAY
 ## How detection works
 
 1. **Sample.** Keyframe mode (RL default) decodes only the video's I-frames, about one every 2–7s. On a Pi 5 that is ~15s for a 100-minute VOD, versus ~25 minutes for 1 fps. `fps` mode samples at a fixed rate for games whose results screen is brief.
-2. **Find.** By default each frame is one Decisions API predicate ("is this the end-of-match scoreboard?", from `src/lib/vision/scoreboard-specs.ts`), 4 at a time; a probability ≥ 0.5 is a scoreboard. Answers are logged to `decisions.jsonl`, so reruns only ask frames without one. Costs about $0.15 for a 100-minute VOD and takes about a minute.
+2. **Find.** By default each frame is one Gemini Decisions yes/no question (type `noul`) ("is this the end-of-match scoreboard?", from `src/lib/vision/scoreboard-specs.ts`), 4 at a time; a probability ≥ 0.5 is a scoreboard. Answers are logged to `decisions.jsonl`, so reruns only ask frames without one. Each row records the model, and rows from any other model (including the old OpenAI ones, which had none) are ignored, so switching models re-asks every frame. Decisions costs $0.10 per 1M input tokens and generates no output tokens; the figures below were measured on the previous OpenAI model, and the Gemini cost per VOD has not been measured yet.
 
    **Local OCR** (`--finder ocr`, and the fallback) puts each frame through a persistent OCR daemon: RapidOCR on Linux, Apple Vision on macOS. Both speak the same line protocol. A frame is a scoreboard when at least `minKeywords` of the game's keywords appear as **standalone OCR lines**. Stream VODs carry a live-chat overlay full of "score", "mvp", "goals", so substring matching gives false positives (see `pipeline/keywords.ts`). Games can also require an end-screen sentinel. RL requires `WINNER` or `NEXT MATCH IN`, which rejects the mid-game TAB scoreboard.
 3. **Skip-ahead** (OCR finder only). After a scoreboard run ends, frames until `minMatchIntervalSec` later are skipped, since no match is that short.
@@ -98,7 +97,9 @@ Unknown gamertags are dropped: the processors map gamertags to members via `PLAY
 
 ## Validation
 
-### Decisions + Gemini (current default)
+### OpenAI Decisions (`gpt-6-luna`) + Gemini (previous default)
+
+The finder moved to Gemini Decisions (`gemini-decision-2`) after this benchmark, and has not been re-run on it yet. Re-run it before trusting the numbers for the new finder.
 
 Extraction benchmark (branch `exp/extraction-benchmark`), 2026-10-10, against the stats stored in the database:
 
@@ -170,7 +171,7 @@ Output goes to `out/<game-id>/<video-id>/`: `match-NN_*.png`, `match-NN.analysis
 | ------------------------------ | ----------------------------------------------------------------------------------------- |
 | `yt-dlp` "Sign in to confirm"  | Run from a home connection (datacenter IPs get challenged); update yt-dlp.                |
 | No matches detected            | `--sampling fps`; with `--finder ocr` also `--ocr-min-keywords 3` or `--no-require-end-screen`. |
-| Decisions keeps falling back   | Check `OPENAI_API_KEY` and quota; the reason is in the log and `manifest.json` (`finder`). |
+| Decisions keeps falling back   | Check `GOOGLE_GENERATIVE_AI_API_KEY` and quota; the reason is in the log and `manifest.json` (`finder`). |
 | Gemini keeps falling back      | Check `GOOGLE_GENERATIVE_AI_API_KEY`; each match's `reader.fallbacks` says why.           |
 | False positives                | Raise `--ocr-min-keywords`; add a sentinel to the profile.                                 |
 | One match split in two         | Raise `--dedup-gap` (seconds at 1 fps).                                                    |

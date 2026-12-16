@@ -1,6 +1,6 @@
 /**
- * One error policy for every vision provider (Gemini via the AI SDK, OpenAI
- * Decisions, Azure Document Intelligence), so the admin form and the harvester
+ * One error policy for every vision provider (Gemini reader and Gemini
+ * Decisions via the AI SDK, Azure Document Intelligence), so the admin form and the harvester
  * retry and fall back the same way.
  *
  * - retryable: rate limits (429), overload/5xx, timeouts, dropped connections.
@@ -39,14 +39,19 @@ const NETWORK_CODES = new Set([
 ]);
 
 /** Daily/billing quota, as opposed to a per-minute rate limit: waiting won't fix it today. */
-const QUOTA_EXHAUSTED = /insufficient_quota|billing|PerDay|per day|quota exceeded for quota metric .*per day|exceeded your current quota/i;
+const QUOTA_EXHAUSTED = /billing|PerDay|per day|quota exceeded for quota metric .*per day|exceeded your current quota/i;
 
 export function classifyApiError(err: unknown): ClassifiedError {
   const e = unwrap(err) as Record<string, unknown> | undefined;
   const name = typeof e?.name === "string" ? e.name : "";
   const message = err instanceof Error ? err.message : String(err);
 
-  if (name === "UnusableOutputError" || name === "AI_NoObjectGeneratedError" || name === "AI_TypeValidationError")
+  if (
+    name === "UnusableOutputError" ||
+    name === "AI_NoObjectGeneratedError" ||
+    name === "AI_TypeValidationError" ||
+    name === "AI_InvalidResponseDataError"
+  )
     return { kind: "fatal", reason: `unusable output: ${message}` };
   if (name === "AbortError" || name === "TimeoutError")
     return { kind: "retryable", reason: "timed out" };
@@ -127,13 +132,39 @@ function unwrap(err: unknown): unknown {
   return err;
 }
 
+/**
+ * Google's canonical error statuses (the `status` field of its error body) and
+ * the HTTP code each one comes with. Used when an error carries only the name.
+ */
+const GOOGLE_STATUS: Record<string, number> = {
+  INVALID_ARGUMENT: 400,
+  FAILED_PRECONDITION: 400,
+  OUT_OF_RANGE: 400,
+  UNAUTHENTICATED: 401,
+  PERMISSION_DENIED: 403,
+  NOT_FOUND: 404,
+  ABORTED: 409,
+  ALREADY_EXISTS: 409,
+  RESOURCE_EXHAUSTED: 429,
+  INTERNAL: 500,
+  UNKNOWN: 500,
+  DATA_LOSS: 500,
+  UNIMPLEMENTED: 501,
+  UNAVAILABLE: 503,
+  DEADLINE_EXCEEDED: 504,
+};
+
 function statusOf(e: Record<string, unknown> | undefined): number | undefined {
-  // OpenAI: status. AI SDK: statusCode. Azure REST errors: statusCode, or a numeric string code.
+  // AI SDK (Gemini): statusCode. Other clients: status. Azure REST errors: statusCode, or a numeric string code.
   for (const v of [e?.status, e?.statusCode, (e?.response as Record<string, unknown> | undefined)?.status])
     if (typeof v === "number") return v;
   if (typeof e?.code === "string" && /^\d{3}$/.test(e.code)) return Number(e.code);
   if (e?.code === "TooManyRequests") return 429;
-  return undefined;
+  // Gemini errors with no HTTP status attached still name one: RESOURCE_EXHAUSTED, UNAVAILABLE, ...
+  const googleStatus = [e?.status, e?.code].find((v): v is string => typeof v === "string" && v in GOOGLE_STATUS);
+  if (googleStatus) return GOOGLE_STATUS[googleStatus];
+  const inBody = /"status"\s*:\s*"([A-Z_]+)"/.exec(bodyOf(e))?.[1];
+  return inBody ? GOOGLE_STATUS[inBody] : undefined;
 }
 
 function bodyOf(e: Record<string, unknown> | undefined): string {

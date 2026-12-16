@@ -114,7 +114,6 @@
     "husky": "^9.1.7",
     "jsdom": "^29.1.1",
     "neonctl": "^8.0.1",
-    "openai": "^7.32.0",
     "postcss": "^8.5.32",
     "prettier": "^3.8.1",
     "prettier-plugin-tailwindcss": "^0.6.12",
