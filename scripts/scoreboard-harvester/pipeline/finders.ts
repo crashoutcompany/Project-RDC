@@ -59,6 +59,7 @@ export async function findScoreboards(args: {
       ...frames.find((f) => f.frameId === v.frameId)!,
       text: [],
       matchedKeywords: [`decisions p=${v.probability!.toFixed(2)}`],
+      probability: v.probability!,
     }));
   if (run.unanswered.length === 0) return { confirmed: positives, finder, fallback: null };
 

@@ -87,19 +87,30 @@ Unknown gamertags are dropped: the processors map gamertags to members via `PLAY
 ## How detection works
 
 1. **Sample.** Keyframe mode (RL default) decodes only the video's I-frames, about one every 2–7s. On a Pi 5 that is ~15s for a 100-minute VOD, versus ~25 minutes for 1 fps. `fps` mode samples at a fixed rate for games whose results screen is brief.
-2. **Find.** By default each frame is one Gemini Decisions yes/no question (type `noul`) ("is this the end-of-match scoreboard?", from `src/lib/vision/scoreboard-specs.ts`), 4 at a time; a probability ≥ 0.5 is a scoreboard. Answers are logged to `decisions.jsonl`, so reruns only ask frames without one. Each row records the model, and rows from any other model (including the old OpenAI ones, which had none) are ignored, so switching models re-asks every frame. Decisions costs $0.10 per 1M input tokens and generates no output tokens; the figures below were measured on the previous OpenAI model, and the Gemini cost per VOD has not been measured yet.
+2. **Find.** By default each frame is one Gemini Decisions yes/no question (type `noul`) ("is this the end-of-match scoreboard?", from `src/lib/vision/scoreboard-specs.ts`), 4 at a time; a probability ≥ 0.5 is a scoreboard. Answers are logged to `decisions.jsonl`, so reruns only ask frames without one. Each row records the model, and rows from any other model (including the old OpenAI ones, which had none) are ignored, so switching models re-asks every frame. Decisions costs $0.10 per 1M input tokens and generates no output tokens: about $0.14–0.24 for a 1h20m–2h20m VOD (see Validation).
 
    **Local OCR** (`--finder ocr`, and the fallback) puts each frame through a persistent OCR daemon: RapidOCR on Linux, Apple Vision on macOS. Both speak the same line protocol. A frame is a scoreboard when at least `minKeywords` of the game's keywords appear as **standalone OCR lines**. Stream VODs carry a live-chat overlay full of "score", "mvp", "goals", so substring matching gives false positives (see `pipeline/keywords.ts`). Games can also require an end-screen sentinel. RL requires `WINNER` or `NEXT MATCH IN`, which rejects the mid-game TAB scoreboard.
 3. **Skip-ahead** (OCR finder only). After a scoreboard run ends, frames until `minMatchIntervalSec` later are skipped, since no match is that short.
-4. **Dedup.** Confirmed frames within `--dedup-gap` seconds form one match. The earliest frame of the run is saved as `match-NN_t=<hh-mm-ss>.png`: players who leave during the countdown disappear from the scoreboard, so later frames can be missing rows.
+4. **Dedup.** Confirmed frames within `--dedup-gap` seconds form one match. The earliest clean frame of the run is saved as `match-NN_t=<hh-mm-ss>.png`: players who leave during the countdown disappear from the scoreboard, so later frames can be missing rows. With Decisions, a first frame scoring more than 0.015 under the run's best is a scoreboard still fading in over gameplay and is skipped (`FADE_MARGIN` in `pipeline/dedup.ts`); with OCR, the second frame wins only when the first is clearly blurrier.
 5. **Read** (on by default; `--no-analyze` stops after the screenshots). Each PNG goes through the reader chain in `src/lib/vision/readers.ts`, the same code as the admin button, with every RDC member as the candidate roster. Gemini's answer is put in Azure's field layout and run through the same game processor, minus Azure-specific misread fixes. Results are cached as `match-NN.analysis.json`, with the reader that produced them and any fallbacks.
 6. **Draft** (`draft/build-draft.ts`). Matches are kept in video order and grouped by the game's `setRule`: RL is first-to-3 series that also break on roster changes, MK8 is 4-race cups, COD is one set.
 
 ## Validation
 
-### OpenAI Decisions (`gpt-6-luna`) + Gemini (previous default)
+### Gemini Decisions (`gemini-decision-2`) finder (current default)
 
-The finder moved to Gemini Decisions (`gemini-decision-2`) after this benchmark, and has not been re-run on it yet. Re-run it before trusting the numbers for the new finder.
+Finder only (`--no-analyze`), 2026-12-16, on a Raspberry Pi 5, against the match counts stored in the database:
+
+| Session | Matches in DB | Decisions found | False positives | Frames answered | Fallbacks | Cost   | Run time (incl. download) |
+| ------- | ------------- | --------------- | --------------- | --------------- | --------- | ------ | ------------------------- |
+| RL 33   | 15 (13 shown) | 13              | 0               | 1357/1357       | none      | ~$0.17 | 7.8 min                   |
+| RL 1    | 21            | 21              | 0               | 1988/1988       | none      | ~$0.24 | 11.6 min                  |
+| RL 2    | 17            | 17              | 0               | 1346/1346       | none      | ~$0.16 | 7.1 min                   |
+| RL 13   | 12            | 12              | 0               | 1165/1165       | none      | ~$0.14 | 6.2 min                   |
+
+Same counts as the OpenAI finder below. Scoreboards scored 0.98–0.99 and other frames mostly under 0.03, so the 0.5 threshold has a wide margin. One RL 2 frame caught the scoreboard fading in (0.96); dedup now skips such frames (step 4). The reader was not re-run, since it didn't change.
+
+### OpenAI Decisions (`gpt-6-luna`) + Gemini (previous default)
 
 Extraction benchmark (branch `exp/extraction-benchmark`), 2026-10-10, against the stats stored in the database:
 
