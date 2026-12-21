@@ -166,6 +166,13 @@ function matchesExistingSets(existingSetIds: number[], sets: SetInput[]) {
  * when the live session has gained or lost sets since the proposal was stored.
  * A stale one-set edit therefore cannot delete a set a newer approved edit added.
  *
+ * `removedSetIds` is the sets this edit dropped — ids the form loaded that
+ * are no longer in the proposal. Those are deleted if they still exist. A set
+ * added by a newer edit is not in this list, so it survives. Without it, a
+ * field-array remove never produces `dirtyFields.sets === true`, `onlySetIds`
+ * names only the sets that shifted into a dirty index, and the removed set
+ * would stay.
+ *
  * A named id that appears twice in the proposal is an add that reused a live
  * set id (the form used the set count instead of max+1). The last copy is the
  * added set and is created; updating the live row would replace its matches.
@@ -177,7 +184,12 @@ export async function writeSessionTree(
   {
     replacingSetIds,
     onlySetIds,
-  }: { replacingSetIds?: number[]; onlySetIds?: number[] } = {},
+    removedSetIds,
+  }: {
+    replacingSetIds?: number[];
+    onlySetIds?: number[];
+    removedSetIds?: number[];
+  } = {},
 ) {
   const existing = new Set(replacingSetIds ?? []);
   const toUpdate: SetInput[] = [];
@@ -227,6 +239,13 @@ export async function writeSessionTree(
 
   if (deleteAll)
     await tx.gameSet.deleteMany({ where: { sessionId: session.sessionId } });
+  else if (removedSetIds?.length) {
+    const gone = removedSetIds.filter((id) => existing.has(id));
+    if (gone.length > 0)
+      await tx.gameSet.deleteMany({
+        where: { sessionId: session.sessionId, setId: { in: gone } },
+      });
+  }
 
   for (const set of toUpdate) {
     await tx.gameSet.update({

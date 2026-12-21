@@ -6,15 +6,24 @@ import { requireAdmin } from "@/lib/auth/require-admin";
 import { errorCodes } from "@/lib/constants";
 import { revalidateSessionData } from "@/lib/revalidate";
 import { UseFormReturn } from "react-hook-form";
+import { z } from "zod";
 import { FormValues, formSchema } from "../(routes)/admin/_utils/form-helpers";
 import { Prisma } from "@/generated/prisma/client";
 import { hasChanges, parseProposedData } from "@/lib/proposed-data";
 
 type CreateEditResult = { error: string | null };
 
+const baseSetIdsSchema = z.array(z.number().int().positive()).optional();
+
 export type ProposedData = {
   proposedData: FormValues;
   dirtyFields: UseFormReturn<FormValues>["formState"]["dirtyFields"];
+  /**
+   * Set ids the form held when the edit started. Compared with the proposal
+   * to find sets this edit removed; a set added after the request was stored
+   * is not in this list, so approving cannot delete it.
+   */
+  baseSetIds?: number[];
 };
 
 /**
@@ -24,6 +33,7 @@ export async function createSessionEditRequest(
   sessionId: number,
   proposedData: FormValues,
   dirtyFields: UseFormReturn<FormValues>["formState"]["dirtyFields"],
+  baseSetIds?: number[],
 ): Promise<CreateEditResult> {
   const session = await requireAdmin();
   if (!session) return { error: errorCodes.NotAuthenticated };
@@ -35,10 +45,18 @@ export async function createSessionEditRequest(
   if (!parsed.success)
     return { error: "Invalid session data. Please review the form." };
 
+  const parsedBaseSetIds = baseSetIdsSchema.safeParse(baseSetIds);
+  if (!parsedBaseSetIds.success)
+    return { error: "Invalid session data. Please review the form." };
+
   try {
     // Store the object itself (Dates become ISO strings, as before).
     const json = JSON.parse(
-      JSON.stringify({ proposedData: parsed.data, dirtyFields: dirtyFields }),
+      JSON.stringify({
+        proposedData: parsed.data,
+        dirtyFields: dirtyFields,
+        ...(parsedBaseSetIds.data && { baseSetIds: parsedBaseSetIds.data }),
+      }),
     ) as Prisma.InputJsonObject;
     const res = await handlePrismaOperation((prisma) =>
       prisma.sessionEditRequest.create({
@@ -156,6 +174,16 @@ function changedSetIds(
     .map((set) => set.setId);
 }
 
+/** Ids the form loaded that are no longer in the proposal — this edit removed them. */
+function removedSetIds(
+  baseSetIds: number[] | undefined,
+  sets: { setId: number }[],
+): number[] | undefined {
+  if (!baseSetIds) return undefined;
+  const proposed = new Set(sets.map((set) => set.setId));
+  return baseSetIds.filter((id) => !proposed.has(id));
+}
+
 /** Approve an edit: create a SessionRevision snapshot, apply changes to Session, mark request APPROVED */
 export async function approveEditRequest(editId: number, note?: string) {
   const user = await requireAdmin();
@@ -210,6 +238,7 @@ export async function approveEditRequest(editId: number, note?: string) {
           {
             replacingSetIds: session.sets.map((set) => set.setId),
             onlySetIds: changedSetIds(proposal.dirtyFields.sets, sets),
+            removedSetIds: removedSetIds(proposal.baseSetIds, sets),
           },
         );
       }

@@ -20,6 +20,8 @@ export async function submitSession(
   edit: {
     sessionId?: number;
     dirtyFields: UseFormReturn<FormValues>["formState"]["dirtyFields"];
+    /** Set ids the form loaded; used to delete sets this edit actually removed. */
+    baseSetIds?: number[];
   },
 ): Promise<string | null> {
   if (mode === "create") return (await insertNewSessionFromAdmin(values)).error;
@@ -29,6 +31,7 @@ export async function submitSession(
     edit.sessionId,
     values,
     edit.dirtyFields,
+    edit.baseSetIds,
   );
   return result.error;
 }

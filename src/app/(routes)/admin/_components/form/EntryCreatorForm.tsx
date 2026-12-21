@@ -98,6 +98,8 @@ const EntryCreatorForm = ({
       sessionId: defaultValues?.sessionId,
       // Read at submit time: the form state object always holds the latest.
       dirtyFields: form.formState.dirtyFields,
+      // Set ids as loaded, so approval can delete ones this edit removed.
+      baseSetIds: defaultValues?.sets?.map((set) => set.setId),
     });
 
     if (error === errorCodes.NotAuthenticated)
