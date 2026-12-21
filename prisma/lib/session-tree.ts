@@ -172,6 +172,10 @@ function matchesExistingSets(existingSetIds: number[], sets: SetInput[]) {
  * field-array remove never produces `dirtyFields.sets === true`, `onlySetIds`
  * names only the sets that shifted into a dirty index, and the removed set
  * would stay.
+ *
+ * A named id that appears twice in the proposal is an add that reused a live
+ * set id (the form used the set count instead of max+1). The last copy is the
+ * added set and is created; updating the live row would replace its matches.
  */
 export async function writeSessionTree(
   tx: Prisma.TransactionClient,
@@ -188,17 +192,25 @@ export async function writeSessionTree(
   } = {},
 ) {
   const existing = new Set(replacingSetIds ?? []);
-  const named = onlySetIds
-    ? sets.filter((set) => onlySetIds.includes(set.setId))
-    : sets;
   const toUpdate: SetInput[] = [];
   const toCreate: SetInput[] = [];
   let deleteAll = false;
 
   if (!replacingSetIds) toCreate.push(...sets);
   else if (onlySetIds) {
+    const idCount = new Map<number, number>();
+    for (const set of sets)
+      idCount.set(set.setId, (idCount.get(set.setId) ?? 0) + 1);
+
+    const named: SetInput[] = [];
+    for (const id of new Set(onlySetIds)) {
+      const added = sets.filter((set) => set.setId === id).at(-1);
+      if (added) named.push(added);
+    }
+
     for (const set of named)
-      if (existing.has(set.setId)) toUpdate.push(set);
+      if (existing.has(set.setId) && idCount.get(set.setId) === 1)
+        toUpdate.push(set);
       else toCreate.push(set);
   } else if (matchesExistingSets(replacingSetIds, sets)) toUpdate.push(...sets);
   else {
