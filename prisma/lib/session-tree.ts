@@ -165,6 +165,17 @@ function matchesExistingSets(existingSetIds: number[], sets: SetInput[]) {
  * created, if the id is new) and every other live set is left untouched, even
  * when the live session has gained or lost sets since the proposal was stored.
  * A stale one-set edit therefore cannot delete a set a newer approved edit added.
+ *
+ * `removedSetIds` is the sets this edit dropped — ids the form loaded that
+ * are no longer in the proposal. Those are deleted if they still exist. A set
+ * added by a newer edit is not in this list, so it survives. Without it, a
+ * field-array remove never produces `dirtyFields.sets === true`, `onlySetIds`
+ * names only the sets that shifted into a dirty index, and the removed set
+ * would stay.
+ *
+ * A named id that appears twice in the proposal is an add that reused a live
+ * set id (the form used the set count instead of max+1). The last copy is the
+ * added set and is created; updating the live row would replace its matches.
  */
 export async function writeSessionTree(
   tx: Prisma.TransactionClient,
@@ -173,20 +184,33 @@ export async function writeSessionTree(
   {
     replacingSetIds,
     onlySetIds,
-  }: { replacingSetIds?: number[]; onlySetIds?: number[] } = {},
+    removedSetIds,
+  }: {
+    replacingSetIds?: number[];
+    onlySetIds?: number[];
+    removedSetIds?: number[];
+  } = {},
 ) {
   const existing = new Set(replacingSetIds ?? []);
-  const named = onlySetIds
-    ? sets.filter((set) => onlySetIds.includes(set.setId))
-    : sets;
   const toUpdate: SetInput[] = [];
   const toCreate: SetInput[] = [];
   let deleteAll = false;
 
   if (!replacingSetIds) toCreate.push(...sets);
   else if (onlySetIds) {
+    const idCount = new Map<number, number>();
+    for (const set of sets)
+      idCount.set(set.setId, (idCount.get(set.setId) ?? 0) + 1);
+
+    const named: SetInput[] = [];
+    for (const id of new Set(onlySetIds)) {
+      const added = sets.filter((set) => set.setId === id).at(-1);
+      if (added) named.push(added);
+    }
+
     for (const set of named)
-      if (existing.has(set.setId)) toUpdate.push(set);
+      if (existing.has(set.setId) && idCount.get(set.setId) === 1)
+        toUpdate.push(set);
       else toCreate.push(set);
   } else if (matchesExistingSets(replacingSetIds, sets)) toUpdate.push(...sets);
   else {
@@ -215,6 +239,13 @@ export async function writeSessionTree(
 
   if (deleteAll)
     await tx.gameSet.deleteMany({ where: { sessionId: session.sessionId } });
+  else if (removedSetIds?.length) {
+    const gone = removedSetIds.filter((id) => existing.has(id));
+    if (gone.length > 0)
+      await tx.gameSet.deleteMany({
+        where: { sessionId: session.sessionId, setId: { in: gone } },
+      });
+  }
 
   for (const set of toUpdate) {
     await tx.gameSet.update({

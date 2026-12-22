@@ -22,7 +22,9 @@ describe("createSessionEditRequest", () => {
   it("stores the validated proposal and dirty fields as a pending request", async () => {
     const proposal = mk8SessionForm();
 
-    expect(await createSessionEditRequest(1, proposal, { sessionName: true })).toEqual({
+    expect(
+      await createSessionEditRequest(1, proposal, { sessionName: true }, [1, 2]),
+    ).toEqual({
       error: null,
     });
 
@@ -31,6 +33,7 @@ describe("createSessionEditRequest", () => {
     expect(data.proposedData).toMatchObject({
       proposedData: { sessionName: "MK8 Night" },
       dirtyFields: { sessionName: true },
+      baseSetIds: [1, 2],
     });
   });
 
@@ -67,6 +70,21 @@ describe("createSessionEditRequest", () => {
     });
     expect(db.sessionEditRequest.create).not.toHaveBeenCalled();
   });
+
+  it.each([[[0]], [[-1]], [[1.5]], [["1"]]])(
+    "rejects malformed baseSetIds %j without storing anything",
+    async (baseSetIds) => {
+      expect(
+        await createSessionEditRequest(
+          1,
+          mk8SessionForm(),
+          { sessionName: true },
+          baseSetIds as never,
+        ),
+      ).toEqual({ error: "Invalid session data. Please review the form." });
+      expect(db.sessionEditRequest.create).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects a proposal that fails the form schema", async () => {
     // Mario Kart matches must have exactly one winner.
@@ -183,7 +201,10 @@ describe("approveEditRequest", () => {
       db.player.findMany.mockResolvedValue([{ playerId: 1 }, { playerId: 2 }] as never);
     });
 
-    const givenProposal = (dirtyFields: Record<string, unknown>) => {
+    const givenProposal = (
+      dirtyFields: Record<string, unknown>,
+      baseSetIds?: number[],
+    ) => {
       db.sessionEditRequest.findUnique.mockResolvedValue({
         id: 5,
         sessionId: 1,
@@ -192,6 +213,7 @@ describe("approveEditRequest", () => {
           // Set 1 carries stale values; only set 2 was edited.
           proposedData: mk8SessionForm([mk8Set(1, MARK), mk8Set(2, DES)]),
           dirtyFields,
+          ...(baseSetIds && { baseSetIds }),
         },
       } as never);
     };
@@ -228,6 +250,92 @@ describe("approveEditRequest", () => {
       expect(db.match.deleteMany).toHaveBeenCalledTimes(2);
     });
 
+    it("deletes a set the editor removed even when dirtyFields only names a shifted neighbor", async () => {
+      // Removing the middle set leaves [1, 3]; RHF marks index 1 dirty because
+      // set 3 now sits where set 2 was. Without baseSetIds, only set 3 would
+      // be rewritten and set 2 would stay.
+      db.session.findUnique.mockResolvedValue({
+        sessionId: 1,
+        gameId: 1,
+        date: new Date("2025-01-01"),
+        sets: [
+          { ...existingSet, setId: 1 },
+          { ...existingSet, setId: 2 },
+          { ...existingSet, setId: 3 },
+        ],
+      } as never);
+      db.sessionEditRequest.findUnique.mockResolvedValue({
+        id: 5,
+        sessionId: 1,
+        status: "PENDING",
+        proposedData: {
+          proposedData: mk8SessionForm([mk8Set(1, MARK), mk8Set(3, MARK)]),
+          dirtyFields: {
+            sets: [
+              { setId: false },
+              { setId: true, setWinners: [{ playerId: true }] },
+            ],
+          },
+          baseSetIds: [1, 2, 3],
+        },
+      } as never);
+
+      expect(await approveEditRequest(5)).toEqual({ error: null });
+
+      expect(db.gameSet.deleteMany).toHaveBeenCalledWith({
+        where: { sessionId: 1, setId: { in: [2] } },
+      });
+      expect(db.gameSet.update.mock.calls).toEqual([
+        [{ where: { setId: 3 }, data: { setWinners: { set: [{ playerId: 1 }] } } }],
+      ]);
+      expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 3 } }]]);
+    });
+
+    it("deletes a removed last set when remaining sets are reported untouched", async () => {
+      db.session.findUnique.mockResolvedValue({
+        sessionId: 1,
+        gameId: 1,
+        date: new Date("2025-01-01"),
+        sets: [...twoSets, { ...existingSet, setId: 3 }],
+      } as never);
+      db.sessionEditRequest.findUnique.mockResolvedValue({
+        id: 5,
+        sessionId: 1,
+        status: "PENDING",
+        proposedData: {
+          proposedData: mk8SessionForm([mk8Set(1, MARK), mk8Set(2, DES)]),
+          // Index 2 is the removed slot; remaining indices are untouched.
+          dirtyFields: { sets: [undefined, undefined, { setId: true }] },
+          baseSetIds: [1, 2, 3],
+        },
+      } as never);
+
+      expect(await approveEditRequest(5)).toEqual({ error: null });
+
+      expect(db.gameSet.deleteMany).toHaveBeenCalledWith({
+        where: { sessionId: 1, setId: { in: [3] } },
+      });
+      expect(db.gameSet.update).not.toHaveBeenCalled();
+      expect(db.match.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("keeps a set added after a stale edit that recorded the sets it loaded", async () => {
+      db.session.findUnique.mockResolvedValue({
+        sessionId: 1,
+        gameId: 1,
+        date: new Date("2025-01-01"),
+        sets: [...twoSets, { ...existingSet, setId: 3 }],
+      } as never);
+      givenProposal(onlySecondSet, [1, 2]);
+
+      expect(await approveEditRequest(5)).toEqual({ error: null });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.update.mock.calls).toEqual([
+        [{ where: { setId: 2 }, data: { setWinners: { set: [{ playerId: 2 }] } } }],
+      ]);
+    });
+
     it("leaves a set a newer edit added alone when this proposal only changed one existing set", async () => {
       db.session.findUnique.mockResolvedValue({
         sessionId: 1,
@@ -257,6 +365,84 @@ describe("approveEditRequest", () => {
         data: { date: expect.any(Date) },
       });
       expect(db.match.deleteMany.mock.calls).toEqual([[{ where: { setId: 2 } }]]);
+    });
+
+    it("creates an added set without rewriting the existing ones", async () => {
+      db.session.findUnique.mockResolvedValue({
+        sessionId: 1,
+        gameId: 1,
+        date: new Date("2025-01-01"),
+        sets: [
+          { ...existingSet, setId: 3 },
+          { ...existingSet, setId: 4 },
+        ],
+      } as never);
+      db.sessionEditRequest.findUnique.mockResolvedValue({
+        id: 5,
+        sessionId: 1,
+        status: "PENDING",
+        proposedData: {
+          proposedData: mk8SessionForm([
+            mk8Set(3, MARK),
+            mk8Set(4, MARK),
+            mk8Set(5, DES),
+          ]),
+          dirtyFields: {
+            sets: [{}, {}, { setWinners: [{ playerId: true }] }],
+          },
+        },
+      } as never);
+
+      expect(await approveEditRequest(5)).toEqual({ error: null });
+
+      expect(db.gameSet.deleteMany).not.toHaveBeenCalled();
+      expect(db.match.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 3 } }),
+      );
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 4 } }),
+      );
+      expect(db.gameSet.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("creates an added set that reused a live id instead of overwriting that set", async () => {
+      db.session.findUnique.mockResolvedValue({
+        sessionId: 1,
+        gameId: 1,
+        date: new Date("2025-01-01"),
+        sets: [
+          { ...existingSet, setId: 3 },
+          { ...existingSet, setId: 4 },
+        ],
+      } as never);
+      db.sessionEditRequest.findUnique.mockResolvedValue({
+        id: 5,
+        sessionId: 1,
+        status: "PENDING",
+        proposedData: {
+          // The form counted two sets and gave the new one id 3.
+          proposedData: mk8SessionForm([
+            mk8Set(3, MARK),
+            mk8Set(4, MARK),
+            mk8Set(3, DES),
+          ]),
+          dirtyFields: {
+            sets: [{}, {}, { setWinners: [{ playerId: true }] }],
+          },
+        },
+      } as never);
+
+      expect(await approveEditRequest(5)).toEqual({ error: null });
+
+      expect(db.match.deleteMany).not.toHaveBeenCalled();
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 3 } }),
+      );
+      expect(db.gameSet.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: { setId: 4 } }),
+      );
+      expect(db.gameSet.create).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/collapsible";
 import { ChevronDown } from "lucide-react";
 import { FormValues, Match } from "../../_utils/form-helpers";
+import { nextSetId } from "../../_utils/set-ids";
 import WinnerDisplay from "./WinnerDisplay";
 import { FormField, FormItem, FormMessage } from "@/components/ui/form";
 import BulkUploadModal, { BulkProcessingResult } from "./BulkUploadModal";
@@ -33,7 +34,8 @@ const SetManager = () => {
   });
 
   const [openSets, setOpenSets] = useState<boolean[]>(fields.map(() => false));
-  const [highestSetId, setHighestSetId] = useState(fields.length);
+  // Live set ids are global autoincrement, so the next id is max+1, not count+1.
+  const [highestSetId, setHighestSetId] = useState(() => nextSetId(fields) - 1);
 
   // Bulk upload state
   const [bulkResults, setBulkResults] = useState<BulkProcessingResult[]>([]);
@@ -46,7 +48,7 @@ const SetManager = () => {
   };
 
   const handleAddSet = () => {
-    const newSetId = highestSetId + 1;
+    const newSetId = nextSetId(getValues("sets") || []);
     setHighestSetId(newSetId);
     append({
       setId: newSetId,

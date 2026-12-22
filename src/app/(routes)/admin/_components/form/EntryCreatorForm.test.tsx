@@ -115,6 +115,7 @@ describe("EntryCreatorForm", () => {
       1,
       expect.objectContaining({ sessionName: "Renamed", game: "Mario Kart 8" }),
       expect.objectContaining({ sessionName: true }),
+      [1],
     );
     expect(insertNewSessionFromAdmin).not.toHaveBeenCalled();
     await screen.findByText("video preview");
