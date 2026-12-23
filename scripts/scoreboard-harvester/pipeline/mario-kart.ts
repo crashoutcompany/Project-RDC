@@ -1,6 +1,5 @@
 import fs from "fs";
 import path from "path";
-import OpenAI from "openai";
 import sharp from "sharp";
 import type { Player } from "@/generated/prisma/client";
 import { VisionResultCodes } from "@/lib/constants";
@@ -8,7 +7,7 @@ import { GAMES } from "@/lib/vision/scoreboard-specs";
 import type { AnalysisResults, VisionPlayer } from "@/lib/visionTypes";
 import { createReaders, readerChain, readWithFallback } from "@/lib/vision/readers";
 import type { MatchManifest, OcrRecord } from "../types";
-import { askPredicates, type PredicateQuestion } from "./decisions";
+import { askPredicates, createDecisionsModel, DECISIONS_MODEL, type DecisionsModel, type PredicateQuestion } from "./decisions";
 import { withQuietLogs } from "./quiet";
 import { sampleFrames } from "./sample";
 
@@ -206,7 +205,7 @@ type Ans = Record<string, number>;
 export async function locateMarioKart(args: LocateArgs): Promise<OcrRecord[]> {
   const { videoPath, workDir, ffmpegPath, durationSec, players, gameId, concurrency } = args;
   const framesDir = path.join(workDir, "frames");
-  const client = new OpenAI({ maxRetries: 0 });
+  const model = createDecisionsModel();
   const cache = loadCache(path.join(workDir, "decisions.jsonl"));
   const reads = loadReads(path.join(workDir, "reads.jsonl"));
 
@@ -221,7 +220,7 @@ export async function locateMarioKart(args: LocateArgs): Promise<OcrRecord[]> {
     durationSec,
   });
   const keyAnswers = await mapPool(keyframes, concurrency, (frame) =>
-    ask(client, cache, frame.filePath, [QUESTIONS.panel, QUESTIONS.racing], false),
+    ask(model, cache, frame.filePath, [QUESTIONS.panel, QUESTIONS.racing], false),
   );
   const samples: SampleScore[] = keyframes.map((frame, i) => ({
     t: frame.timestampSec,
@@ -235,7 +234,7 @@ export async function locateMarioKart(args: LocateArgs): Promise<OcrRecord[]> {
   await mapPool(windows, Math.min(4, concurrency), async ([lo, hi]) => {
     const frames = await decode(args, lo, hi - lo + 1, path.join(framesDir, `safety-${lo}`), ASK_WIDTH);
     const hit = await newestHit(frames, STRIDE, 1, async (frame) => {
-      const answer = await ask(client, cache, frame.file, [QUESTIONS.panel], false);
+      const answer = await ask(model, cache, frame.file, [QUESTIONS.panel], false);
       return answer.panel >= TH;
     });
     if (hit) safetyHits.push(hit.t);
@@ -256,7 +255,7 @@ export async function locateMarioKart(args: LocateArgs): Promise<OcrRecord[]> {
       args,
       cluster,
       framesDir,
-      client,
+      model,
       cache,
       reads,
       readers,
@@ -289,7 +288,7 @@ async function refineCluster(ctx: {
   args: LocateArgs;
   cluster: number[];
   framesDir: string;
-  client: OpenAI;
+  model: DecisionsModel;
   cache: DecisionCache;
   reads: ReadCache;
   readers: ReturnType<typeof readerChain>;
@@ -304,7 +303,7 @@ async function refineCluster(ctx: {
   const hi = Math.round(ctx.cluster.at(-1)!) + 2;
   const frames = await decode(ctx.args, lo, hi - lo + 1, path.join(ctx.framesDir, `refine-${lo}`), READ_WIDTH);
   const points = await mapPool(frames, ctx.concurrency, (frame) =>
-    ask(ctx.client, ctx.cache, frame.file, [QUESTIONS.points], true),
+    ask(ctx.model, ctx.cache, frame.file, [QUESTIONS.points], true),
   );
   const order = frames
     .map((frame, i) => ({ ...frame, p: points[i].points }))
@@ -316,7 +315,7 @@ async function refineCluster(ctx: {
     const to = Math.round(ctx.cluster[0]) - 68;
     const back = await decode(ctx.args, to, from - to + 1, path.join(ctx.framesDir, `back-${to}`), ASK_WIDTH);
     const hit = await newestHit(back, STRIDE, ctx.concurrency, async (frame) => {
-      const answer = await ask(ctx.client, ctx.cache, frame.file, [QUESTIONS.panel], false);
+      const answer = await ask(ctx.model, ctx.cache, frame.file, [QUESTIONS.panel], false);
       return answer.panel >= TH;
     });
     if (hit) return refineCluster({ ...ctx, cluster: [hit.t], allowBackSearch: false });
@@ -462,24 +461,24 @@ function loadReads(file: string): ReadCache {
 }
 
 async function ask(
-  client: OpenAI,
+  model: DecisionsModel,
   cache: DecisionCache,
   file: string,
   questions: PredicateQuestion[],
   resize: boolean,
 ): Promise<Ans> {
-  const key = `${file}|${questions.map((q) => q.name).join(",")}`;
+  const key = `${DECISIONS_MODEL}|${file}|${questions.map((q) => q.name).join(",")}`;
   const cached = cache.values.get(key);
   if (cached) return cached;
   const buf = resize
     ? await sharp(file).resize({ width: ASK_WIDTH }).jpeg({ quality: 85 }).toBuffer()
     : await fs.promises.readFile(file);
-  const decision = await askPredicates(client, buf.toString("base64"), questions);
+  const decision = await askPredicates(model, buf.toString("base64"), questions);
   const ans: Ans = {};
   for (const q of questions) ans[q.name] = decision.probabilities[q.name] ?? 0;
   cache.values.set(key, ans);
   fs.mkdirSync(path.dirname(cache.path), { recursive: true });
-  fs.appendFileSync(cache.path, JSON.stringify({ key, ans, tokens: decision.inputTokens }) + "\n");
+  fs.appendFileSync(cache.path, JSON.stringify({ key, model: DECISIONS_MODEL, ans, tokens: decision.inputTokens }) + "\n");
   return ans;
 }
 

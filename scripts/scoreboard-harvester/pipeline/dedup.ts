@@ -6,7 +6,7 @@ import { fmtTime } from "../utils";
 
 /**
  * Clusters consecutive confirmed OCR records into runs and emits one PNG per
- * run. Within each run we keep the earliest frame (see `pickBestFrame`).
+ * run. Within each run we keep the earliest clean frame (see `pickBestFrame`).
  *
  * Game-agnostic: callers (index.ts) supply `gapSec` from the active
  * GameProfile so per-game scoreboard durations can vary.
@@ -91,18 +91,33 @@ function clusterConsecutive(
 }
 
 /**
- * From a single run, picks the earliest frame, breaking near-ties on
- * sharpness. Players who leave during the post-match countdown vanish from
- * the scoreboard, so later frames can be missing rows (seen on RL session 13:
- * 6 rows at the first frame, 3 by the middle of the run). Every frame in a run
- * was already confirmed legible by the finder, so the first one isn't a fade.
- * The second frame is taken only when the first is clearly blurrier.
- *
- * @param run - A run of confirmed frames belonging to the same match.
- * @returns The best frame in the run.
+ * How far below the run's most confident frame a frame may score and still be
+ * kept. Measured on gemini-decision-2 over RL 1/2/13/33 (63 runs): clean
+ * scoreboards scored 0.984–0.994 and sat at most 0.007 under their run's best;
+ * the one half-faded-in scoreboard scored 0.962, 0.025 under. Recheck if the
+ * Decisions model changes.
  */
-async function pickBestFrame(run: OcrRecord[]): Promise<OcrRecord> {
+export const FADE_MARGIN = 0.015;
+
+/**
+ * From a single run, picks the earliest clean frame. Players who leave during
+ * the post-match countdown vanish from the scoreboard, so later frames can be
+ * missing rows (seen on RL session 13: 6 rows at the first frame, 3 by the
+ * middle of the run), which is why the earliest frame wins by default.
+ *
+ * The first frame can catch the scoreboard still fading in over gameplay, and
+ * the finder may still call it a scoreboard (RL 2 match 16: p=0.96 for the
+ * fade, 0.99 five seconds later). With Decisions probabilities, a fade shows
+ * up as a frame clearly less confident than the run's best, so we take the
+ * earliest frame within `FADE_MARGIN` of the best. Without them (OCR), the
+ * second frame is taken only when the first is clearly blurrier.
+ */
+export async function pickBestFrame(run: OcrRecord[]): Promise<OcrRecord> {
   if (run.length < 2) return run[0];
+  if (run.every((r) => r.probability !== undefined)) {
+    const best = Math.max(...run.map((r) => r.probability!));
+    return run.find((r) => r.probability! >= best - FADE_MARGIN)!;
+  }
   const [first, second] = await Promise.all(
     run.slice(0, 2).map((rec) => sharpnessScore(rec.filePath)),
   );

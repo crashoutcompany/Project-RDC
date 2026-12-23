@@ -1,10 +1,10 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import type OpenAI from "openai";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FrameRecord } from "../types";
-import { decideFrames } from "./decisions";
+import { askPredicates, decideFrames, DECISIONS_MODEL, type DecisionsModel, type FrameVerdict } from "./decisions";
 
 vi.mock("@/lib/vision/api-errors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/vision/api-errors")>()),
@@ -26,63 +26,147 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-const answer = (probability: number) => ({
-  answers: [{ type: "predicate", probability }],
-  usage: { input_tokens: 100, output_tokens: 0 },
-});
-const clientFrom = (create: (frameNo: number) => unknown) => {
+type Reply = { noul: number; inputTokens?: number } | { status: number; error?: Record<string, unknown> };
+type Fetch = ReturnType<typeof vi.fn<(url: string, init: { body: string }) => Promise<Response>>>;
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+/** The real AI SDK and Google provider, with only the HTTP call to Gemini replaced. */
+function modelFrom(reply: (callNo: number) => Reply): { model: DecisionsModel; fetch: Fetch } {
   let n = 0;
-  return { decisions: { create: vi.fn(async () => create(++n)) } } as unknown as OpenAI;
-};
-const run = (client: OpenAI, logName = "log.jsonl") =>
-  decideFrames(frames, "scoreboard?", { logPath: path.join(dir, logName), concurrency: 1, client });
+  const fetch: Fetch = vi.fn(async (_url, init) => {
+    const r = reply(++n);
+    if ("status" in r)
+      return json(r.status, { error: { code: r.status, message: "failed", status: "UNKNOWN", ...r.error } });
+    const id = Object.keys(JSON.parse(init.body).questions)[0];
+    return json(200, {
+      answers: { [id]: { type: "noul", noul: r.noul, confidence: Math.max(r.noul, 1 - r.noul) } },
+      usage: { total_input_tokens: r.inputTokens ?? 100, total_output_tokens: 0, total_tokens: r.inputTokens ?? 100 },
+    });
+  });
+  const google = createGoogleGenerativeAI({ apiKey: "test-key", fetch: fetch as unknown as typeof globalThis.fetch });
+  return { model: google.decisionModel(DECISIONS_MODEL), fetch };
+}
+
+const readLog = (name: string) =>
+  fs
+    .readFileSync(path.join(dir, name), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as FrameVerdict);
+
+const run = (model: DecisionsModel, logName = "log.jsonl") =>
+  decideFrames(frames, "scoreboard?", { logPath: path.join(dir, logName), concurrency: 1, model });
+
+describe("askPredicates", () => {
+  it("sends a noul question for the image to gemini-decision-2 and reads the probability and tokens", async () => {
+    const { model, fetch } = modelFrom(() => ({ noul: 0.83, inputTokens: 321 }));
+    const out = await askPredicates(model, "QUJD", [{ name: "is_scoreboard", instructions: "scoreboard?" }]);
+
+    expect(out).toEqual({ probabilities: { is_scoreboard: 0.83 }, inputTokens: 321, outputTokens: 0 });
+    const [url, init] = fetch.mock.calls[0];
+    expect(url).toMatch(/\/decisions$/);
+    expect(JSON.parse(init.body)).toEqual({
+      model: "gemini-decision-2",
+      input: [{ type: "image", mime_type: "image/jpeg", data: "QUJD" }],
+      questions: { is_scoreboard: { type: "noul", instructions: "scoreboard?" } },
+    });
+  });
+
+  it("returns no probability (not an error) when Gemini blocks the image", async () => {
+    const { model } = modelFrom(() => ({
+      status: 400,
+      error: { status: "INVALID_ARGUMENT", message: "blocked", details: [{ code: "image_safety" }] },
+    }));
+    const out = await askPredicates(model, "QUJD", [{ name: "a", instructions: "a?" }]);
+    expect(out.probabilities).toEqual({ a: null });
+  });
+
+  it("still throws on an ordinary 400", async () => {
+    const { model } = modelFrom(() => ({ status: 400, error: { status: "INVALID_ARGUMENT" } }));
+    await expect(askPredicates(model, "QUJD", [{ name: "a", instructions: "a?" }])).rejects.toMatchObject({
+      statusCode: 400,
+    });
+  });
+
+  it("doesn't retry inside the SDK, so withRetry is the only retry layer", async () => {
+    const { model, fetch } = modelFrom(() => ({ status: 503, error: { status: "UNAVAILABLE" } }));
+    await expect(askPredicates(model, "QUJD", [{ name: "a", instructions: "a?" }])).rejects.toBeDefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("decideFrames", () => {
-  it("answers every frame", async () => {
-    const result = await run(clientFrom((n) => answer(n === 3 ? 0.9 : 0.1)));
+  it("answers every frame and logs the model with each verdict", async () => {
+    const { model } = modelFrom((n) => ({ noul: n === 3 ? 0.9 : 0.1 }));
+    const result = await run(model);
     expect(result.abortReason).toBeNull();
     expect(result.unanswered).toEqual([]);
     expect(result.verdicts.map((v) => v.probability)).toEqual([0.1, 0.1, 0.9, 0.1, 0.1, 0.1]);
+    expect(readLog("log.jsonl").every((v) => v.model === "gemini-decision-2")).toBe(true);
   });
 
   it("stops on a fatal error and hands back the frames it didn't answer", async () => {
-    const result = await run(
-      clientFrom((n) => {
-        if (n === 3) throw Object.assign(new Error("quota"), { status: 429, code: "insufficient_quota" });
-        return answer(0.1);
-      }),
+    const { model } = modelFrom((n) =>
+      n === 3
+        ? { status: 429, error: { status: "RESOURCE_EXHAUSTED", message: "Quota exceeded for GenerateRequestsPerDayPerProjectPerModel" } }
+        : { noul: 0.1 },
     );
+    const result = await run(model);
     expect(result.abortReason).toBe("quota exhausted (429)");
     expect(result.unanswered.map((f) => f.frameId)).toEqual([3, 4, 5, 6]);
   });
 
-  it("resumes from its log, asking only unanswered frames", async () => {
-    await run(
-      clientFrom((n) => {
-        if (n === 2) throw Object.assign(new Error("bad key"), { status: 401 });
-        return answer(0.1);
-      }),
+  it("stops on a bad key", async () => {
+    const { model } = modelFrom(() => ({ status: 403, error: { status: "PERMISSION_DENIED" } }));
+    const result = await run(model);
+    expect(result.abortReason).toBe("not authorized (403)");
+    expect(result.unanswered).toHaveLength(frames.length);
+  });
+
+  it("leaves a blocked frame unanswered without stopping the run", async () => {
+    const { model } = modelFrom((n) =>
+      n === 2 ? { status: 400, error: { status: "INVALID_ARGUMENT", details: [{ code: "image_safety" }] } } : { noul: 0.1 },
     );
-    const client = clientFrom(() => answer(0.2));
-    const result = await run(client);
-    expect(client.decisions.create).toHaveBeenCalledTimes(5);
+    const result = await run(model);
+    expect(result.abortReason).toBeNull();
+    expect(result.unanswered.map((f) => f.frameId)).toEqual([2]);
+    expect(result.verdicts.find((v) => v.frameId === 2)?.error).toBe("refusal");
+  });
+
+  it("resumes from its log, asking only unanswered frames", async () => {
+    await run(modelFrom((n) => (n === 2 ? { status: 401, error: { status: "UNAUTHENTICATED" } } : { noul: 0.1 })).model);
+    const { model, fetch } = modelFrom(() => ({ noul: 0.2 }));
+    const result = await run(model);
+    expect(fetch).toHaveBeenCalledTimes(5);
     expect(result.unanswered).toEqual([]);
   });
 
-  it("counts consecutive failures per run, so a failing run doesn't stop a concurrent one", async () => {
-    const failing = clientFrom(() => {
-      throw Object.assign(new Error("server error"), { status: 500 });
-    });
-    const healthy = clientFrom(() => answer(0.1));
+  it("re-asks frames answered by another model instead of reusing them", async () => {
+    const stale = (extra: object) =>
+      frames.map((f) => JSON.stringify({ frameId: f.frameId, probability: 0.99, error: null, ...extra })).join("\n") + "\n";
+    // Old OpenAI rows had no `model`; also guard against any other model's rows.
+    fs.writeFileSync(path.join(dir, "old.jsonl"), stale({}));
+    fs.writeFileSync(path.join(dir, "other.jsonl"), stale({ model: "gpt-6-luna" }));
 
-    const [failed, ok] = await Promise.all([
-      run(failing, "failing.jsonl"),
-      run(healthy, "healthy.jsonl"),
-    ]);
+    for (const log of ["old.jsonl", "other.jsonl"]) {
+      const { model, fetch } = modelFrom(() => ({ noul: 0.1 }));
+      const result = await run(model, log);
+      expect(fetch).toHaveBeenCalledTimes(frames.length);
+      expect(result.verdicts.map((v) => v.probability)).toEqual(Array(frames.length).fill(0.1));
+    }
+  });
+
+  it("counts consecutive failures per run, so a failing run doesn't stop a concurrent one", async () => {
+    const failing = modelFrom(() => ({ status: 500, error: { status: "INTERNAL" } }));
+    const healthy = modelFrom(() => ({ noul: 0.1 }));
+
+    const [failed, ok] = await Promise.all([run(failing.model, "failing.jsonl"), run(healthy.model, "healthy.jsonl")]);
 
     expect(failed.abortReason).toMatch(/^3 frames in a row failed/);
     expect(ok.abortReason).toBeNull();
     expect(ok.unanswered).toEqual([]);
-    expect(healthy.decisions.create).toHaveBeenCalledTimes(frames.length);
+    expect(healthy.fetch).toHaveBeenCalledTimes(frames.length);
   });
 });
