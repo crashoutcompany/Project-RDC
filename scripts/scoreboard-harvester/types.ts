@@ -70,6 +70,8 @@ export interface OcrRecord extends FrameRecord {
   text: string[];
   /** Subset of the active game's keywords that matched on this frame */
   matchedKeywords: string[];
+  /** The Decisions finder's probability that this frame is the scoreboard. Unset for OCR. */
+  probability?: number;
   /**
    * Set when the finder already read this frame (Mario Kart walks back across
    * a few results frames and keeps the clean one). Dedup copies it onto the

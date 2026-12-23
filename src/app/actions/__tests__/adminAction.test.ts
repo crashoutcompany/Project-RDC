@@ -35,7 +35,7 @@ describe("insertNewSessionFromAdmin", () => {
     db.gameSet.create.mockResolvedValue({ setId: 20 } as never);
     db.match.create.mockResolvedValue({ matchId: 30 } as never);
     db.playerSession.create.mockResolvedValue({ playerSessionId: 40, playerId: 1 } as never);
-    db.player.findUnique.mockResolvedValue({ playerId: 1, playerName: "Ben" } as never);
+    db.player.findMany.mockResolvedValue([{ playerId: 1 }] as never);
     db.gameStat.findMany.mockResolvedValue([
       { statId: 101, statName: "COD_SCORE" },
       { statId: 102, statName: "COD_POS" },
@@ -67,6 +67,37 @@ describe("insertNewSessionFromAdmin", () => {
     });
     expect(revalidateTag).toHaveBeenCalledWith("getAllSessions", "max");
     expect(revalidateTag).toHaveBeenCalledWith("getMember", "max");
+  });
+
+  it("saves the import's low-confidence fields for review, without blocking the insert", async () => {
+    const form = codSessionForm();
+    const match = form.sets[0].matches[0];
+    match.visionFlags = [
+      { playerId: 1, field: "COD_SCORE", value: "100", confidence: 0.4 },
+      // Fixed in the form before submitting, so nothing to review.
+      { playerId: 1, field: "COD_POS", value: "3", confidence: 0.5 },
+    ];
+
+    expect(await insertNewSessionFromAdmin(form)).toEqual({ error: null });
+
+    expect(db.visionImportFlag.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          sessionId: 10,
+          matchId: 30,
+          playerId: 1,
+          field: "COD_SCORE",
+          readValue: "100",
+          confidence: 0.4,
+        },
+      ],
+    });
+  });
+
+  it("saves no flags for a confident import", async () => {
+    await insertNewSessionFromAdmin(codSessionForm());
+
+    expect(db.visionImportFlag.createMany).not.toHaveBeenCalled();
   });
 
   it("connects the entered day winners to the new session", async () => {
@@ -128,7 +159,7 @@ describe("insertNewSessionFromAdmin", () => {
   });
 
   it("returns a generic error and skips revalidation when the transaction fails", async () => {
-    db.player.findUnique.mockResolvedValue(null);
+    db.player.findMany.mockResolvedValue([]);
 
     expect(await insertNewSessionFromAdmin(codSessionForm())).toEqual({
       error: "Unknown error occurred. Please try again.",
