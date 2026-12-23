@@ -24,20 +24,35 @@ function subscribe(onChange: () => void) {
   };
 }
 
+/**
+ * In-tab copy of everything written this session. localStorage can throw on
+ * read (blocked storage, SecurityError) or on write (private mode, quota), and
+ * the hook reads straight back from the store, so without this copy a failed
+ * write would leave the board empty and guesses would appear to do nothing.
+ */
+const memory = new Map<string, string>();
+/** Keys whose latest write didn't reach localStorage; memory is the truth. */
+const unpersisted = new Set<string>();
+
 /** Raw strings keep the snapshot referentially stable between reads. */
 const read = (key: string) => {
+  if (unpersisted.has(key)) return memory.get(key) ?? null;
   try {
     return localStorage.getItem(key);
   } catch {
-    return null;
+    return memory.get(key) ?? null;
   }
 };
 
 function write(key: string, value: unknown) {
+  const raw = JSON.stringify(value);
+  memory.set(key, raw);
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem(key, raw);
+    unpersisted.delete(key);
   } catch {
-    // Private mode or quota: the game still works, it just won't persist.
+    // Private mode or quota: keep playing from memory; it just won't persist.
+    unpersisted.add(key);
   }
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
