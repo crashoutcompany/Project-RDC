@@ -19,19 +19,31 @@ const mockPrisma = {
     deleteMany: vi.fn(),
   },
   gameSet: {
+    findMany: vi.fn(async () => []),
     create: vi.fn(async () => ({ setId: 1 })),
     update: vi.fn(async () => ({ setId: 1 })),
     deleteMany: vi.fn(),
   },
   match: {
     create: vi.fn(async () => ({ matchId: 1 })),
+    findFirst: vi.fn(),
+    findMany: vi.fn(async () => []),
+    update: vi.fn(async () => ({ matchId: 1 })),
     deleteMany: vi.fn(),
   },
   playerSession: {
     create: vi.fn(async () => ({ playerSessionId: 1, playerId: 1 })),
+    findMany: vi.fn(async () => []),
+    findFirst: vi.fn(),
+    update: vi.fn(async () => ({ playerSessionId: 1 })),
     deleteMany: vi.fn(),
   },
-  playerStat: { create: vi.fn(), createMany: vi.fn(), deleteMany: vi.fn() },
+  playerStat: {
+    create: vi.fn(),
+    createMany: vi.fn(),
+    updateMany: vi.fn(async () => ({ count: 0 })),
+    deleteMany: vi.fn(),
+  },
   gameStat: { findMany: vi.fn(async () => []), findFirst: vi.fn(), create: vi.fn() },
   player: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), create: vi.fn() },
   sessionEditRequest: {
@@ -47,7 +59,14 @@ const mockPrisma = {
     findFirst: vi.fn(),
     deleteMany: vi.fn(),
   },
-  feedback: { create: vi.fn() },
+  feedback: { create: vi.fn(), findMany: vi.fn(async () => []), deleteMany: vi.fn() },
+  visionImportFlag: {
+    findMany: vi.fn(async () => []),
+    findUnique: vi.fn(),
+    createMany: vi.fn(async () => ({ count: 0 })),
+    updateMany: vi.fn(async () => ({ count: 1 })),
+    deleteMany: vi.fn(),
+  },
   $transaction: vi.fn(
     async (callback: (tx: typeof mockPrisma) => Promise<unknown>) =>
       callback(mockPrisma),

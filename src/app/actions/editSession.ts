@@ -1,24 +1,30 @@
 "use server";
 
 import prisma, { handlePrismaOperation } from "prisma/db";
-import { getAuthoritativeSession } from "@/lib/auth/server";
+import { SESSION_TX_OPTIONS, writeSessionTree } from "prisma/lib/session-tree";
+import { requireAdmin } from "@/lib/auth/require-admin";
 import { errorCodes } from "@/lib/constants";
 import { revalidateSessionData } from "@/lib/revalidate";
-import { after } from "next/server";
 import { UseFormReturn } from "react-hook-form";
+import { z } from "zod";
 import { FormValues, formSchema } from "../(routes)/admin/_utils/form-helpers";
 import { Prisma } from "@/generated/prisma/client";
+import { hasChanges, parseProposedData } from "@/lib/proposed-data";
 
 type CreateEditResult = { error: string | null };
+
+const baseSetIdsSchema = z.array(z.number().int().positive()).optional();
 
 export type ProposedData = {
   proposedData: FormValues;
   dirtyFields: UseFormReturn<FormValues>["formState"]["dirtyFields"];
+  /**
+   * Set ids the form held when the edit started. Compared with the proposal
+   * to find sets this edit removed; a set added after the request was stored
+   * is not in this list, so approving cannot delete it.
+   */
+  baseSetIds?: number[];
 };
-
-type AdminUser = NonNullable<
-  Awaited<ReturnType<typeof getAuthoritativeSession>>
->["user"] & { role?: string };
 
 /**
  * Create a session edit request. Stores proposed changes in JSON and marks as PENDING.
@@ -27,12 +33,11 @@ export async function createSessionEditRequest(
   sessionId: number,
   proposedData: FormValues,
   dirtyFields: UseFormReturn<FormValues>["formState"]["dirtyFields"],
+  baseSetIds?: number[],
 ): Promise<CreateEditResult> {
-  const session = await getAuthoritativeSession();
-  const user = session?.user as AdminUser | undefined;
-  if (!session || user?.role !== "admin")
-    return { error: errorCodes.NotAuthenticated };
-  else if (Object.keys(dirtyFields).length === 0) {
+  const session = await requireAdmin();
+  if (!session) return { error: errorCodes.NotAuthenticated };
+  else if (!hasChanges(dirtyFields)) {
     return { error: "No changes detected to submit." };
   }
 
@@ -40,12 +45,19 @@ export async function createSessionEditRequest(
   if (!parsed.success)
     return { error: "Invalid session data. Please review the form." };
 
+  const parsedBaseSetIds = baseSetIdsSchema.safeParse(baseSetIds);
+  if (!parsedBaseSetIds.success)
+    return { error: "Invalid session data. Please review the form." };
+
   try {
-    const json = JSON.stringify(
-      { proposedData: parsed.data, dirtyFields: dirtyFields },
-      null,
-      2,
-    );
+    // Store the object itself (Dates become ISO strings, as before).
+    const json = JSON.parse(
+      JSON.stringify({
+        proposedData: parsed.data,
+        dirtyFields: dirtyFields,
+        ...(parsedBaseSetIds.data && { baseSetIds: parsedBaseSetIds.data }),
+      }),
+    ) as Prisma.InputJsonObject;
     const res = await handlePrismaOperation((prisma) =>
       prisma.sessionEditRequest.create({
         data: {
@@ -68,10 +80,8 @@ export async function createSessionEditRequest(
 }
 
 export async function listPendingEdits() {
-  const session = await getAuthoritativeSession();
-  const user = session?.user as AdminUser | undefined;
-  if (!session || user?.role !== "admin")
-    return { error: errorCodes.NotAuthenticated };
+  const session = await requireAdmin();
+  if (!session) return { error: errorCodes.NotAuthenticated };
 
   // Only allow admins - this project doesn't have roles implemented here, so assume authenticated is fine
   const res = await handlePrismaOperation((prisma) =>
@@ -87,233 +97,97 @@ export async function listPendingEdits() {
   return { error: null, data: res.data };
 }
 
-// Todo rework function
-/** Approve an edit: create a SessionRevision snapshot, apply changes to Session, mark request APPROVED */
-export async function approveEditRequest(editId: number, note?: string) {
-  type SessionSelect = {
-    sessionId: number;
-    date: Date;
-    sets: {
-      sessionId: number;
-      setId: number;
-      createdAt: Date;
-      updatedAt: Date;
-    }[];
-    gameId: number;
-  };
-  const user = await getAuthoritativeSession();
-  const adminUser = user?.user as AdminUser | undefined;
-  if (!user || adminUser?.role !== "admin")
-    return { error: errorCodes.NotAuthenticated };
+type AdminSession = NonNullable<Awaited<ReturnType<typeof requireAdmin>>>;
 
-  // Helper: create a revision snapshot
-  async function createRevision(
-    tx: Prisma.TransactionClient,
-    session: SessionSelect,
-    createdBy?: string | null,
-  ) {
-    const json = JSON.stringify(session, null, 2);
-    await tx.sessionRevision.create({
-      data: {
-        sessionId: session.sessionId,
-        snapshot: json,
-        createdBy,
-      },
-    });
-  }
+/**
+ * Atomically moves the request from PENDING to APPROVED. The status condition
+ * makes a concurrent approve/reject lose (count 0) instead of applying the
+ * same edit twice.
+ */
+async function claimRequestForApproval(
+  tx: Prisma.TransactionClient,
+  id: number,
+  reviewer: AdminSession,
+  reviewNote?: string,
+) {
+  const now = new Date();
+  const claimed = await tx.sessionEditRequest.updateMany({
+    where: { id, status: "PENDING" },
+    data: {
+      status: "APPROVED",
+      reviewerId: reviewer.user?.id,
+      reviewNote,
+      reviewedAt: now,
+      appliedAt: now,
+      appliedBy: reviewer.user?.email,
+    },
+  });
+  if (claimed.count === 0) throw new Error("Edit request is not pending");
+}
 
-  // Helper: atomically move the request from PENDING to APPROVED. The status
-  // condition makes a concurrent approve/reject lose (count 0) instead of
-  // applying the same edit twice.
-  async function claimRequestForApproval(
-    tx: Prisma.TransactionClient,
-    id: number,
-    reviewer: { user?: { id?: string; email?: string | null } },
-    reviewNote?: string,
-  ) {
-    const now = new Date();
-    const claimed = await tx.sessionEditRequest.updateMany({
-      where: { id, status: "PENDING" },
-      data: {
-        status: "APPROVED",
-        reviewerId: reviewer.user?.id,
-        reviewNote,
-        reviewedAt: now,
-        appliedAt: now,
-        appliedBy: reviewer.user?.email,
-      },
-    });
-    if (claimed.count === 0) throw new Error("Edit request is not pending");
-  }
+async function applyTopLevelUpdates(
+  tx: Prisma.TransactionClient,
+  sessionId: number,
+  { dirtyFields, proposedData }: ProposedData,
+) {
+  await tx.session.update({
+    where: { sessionId },
+    data: {
+      ...(dirtyFields.sessionUrl && { sessionUrl: proposedData.sessionUrl }),
+      ...(dirtyFields.sessionName && {
+        sessionName: proposedData.sessionName,
+      }),
+      ...(dirtyFields.thumbnail && { thumbnail: proposedData.thumbnail }),
+      ...(dirtyFields.videoId && { videoId: proposedData.videoId }),
+      ...(dirtyFields.date && { date: new Date(proposedData.date) }),
+    },
+  });
 
-  // Helper: apply top-level session field updates
-  async function applyTopLevelUpdates(
-    tx: Prisma.TransactionClient,
-    sessionId: number,
-    dirtyFields: ProposedData["dirtyFields"],
-    proposedData: ProposedData["proposedData"],
-  ) {
+  // Only replace winners this proposal changed, so a stale proposal can't
+  // undo a newer edit. Older proposals may omit the key entirely.
+  if (
+    hasChanges(dirtyFields.dayWinners) &&
+    proposedData.dayWinners !== undefined
+  )
     await tx.session.update({
       where: { sessionId },
       data: {
-        ...(dirtyFields.sessionUrl && { sessionUrl: proposedData.sessionUrl }),
-        ...(dirtyFields.sessionName && {
-          sessionName: proposedData.sessionName,
-        }),
-        ...(dirtyFields.thumbnail && { thumbnail: proposedData.thumbnail }),
-        ...(dirtyFields.videoId && { videoId: proposedData.videoId }),
-        ...(dirtyFields.date && { date: new Date(proposedData.date) }),
-      },
-    });
-
-    // Only replace winners this proposal changed, so a stale proposal can't
-    // undo a newer edit. Older proposals may omit the key entirely.
-    if (dirtyFields.dayWinners && proposedData.dayWinners !== undefined)
-      await tx.session.update({
-        where: { sessionId },
-        data: {
-          dayWinners: {
-            set: proposedData.dayWinners.map((w) => ({ playerId: w.playerId })),
-          },
-        },
-      });
-  }
-
-  // Helper: create match + nested playerSessions and playerStats
-  async function createMatchAndNested(
-    tx: Prisma.TransactionClient,
-    session: SessionSelect,
-    setId: number,
-    match: ProposedData["proposedData"]["sets"][number]["matches"][number],
-  ) {
-    const newMatch = await tx.match.create({
-      data: {
-        setId,
-        matchWinners: {
-          connect:
-            match.matchWinners?.map((w) => ({ playerId: w.playerId })) || [],
+        dayWinners: {
+          set: proposedData.dayWinners.map((w) => ({ playerId: w.playerId })),
         },
       },
     });
+}
 
-    for (
-      let psIndex = 0;
-      psIndex < (match.playerSessions || []).length;
-      psIndex++
-    ) {
-      const ps = match.playerSessions[psIndex];
-      const newPs = await tx.playerSession.create({
-        data: {
-          playerId: ps.playerId,
-          sessionId: session.sessionId,
-          matchId: newMatch.matchId,
-          setId,
-        },
-      });
+/**
+ * Ids of the sets whose own dirty fields changed. `dirtyFields.sets` is
+ * indexed like `proposedData.sets`. Returns undefined (rewrite every set)
+ * when the form reported the array as a bare flag instead of per-set fields.
+ */
+function changedSetIds(
+  dirtySets: unknown,
+  sets: { setId: number }[],
+): number[] | undefined {
+  if (!Array.isArray(dirtySets)) return undefined;
+  return sets
+    .filter((_, index) => hasChanges(dirtySets[index]))
+    .map((set) => set.setId);
+}
 
-      if (ps.playerStats && ps.playerStats.length > 0) {
-        const statsToCreate = ps.playerStats.map((stat) => ({
-          playerId: newPs.playerId,
-          gameId: session.gameId,
-          playerSessionId: newPs.playerSessionId,
-          statId: Number(stat.statId),
-          value: stat.statValue,
-          date: session.date,
-        }));
-        await tx.playerStat.createMany({ data: statsToCreate });
-      }
-    }
-  }
+/** Ids the form loaded that are no longer in the proposal — this edit removed them. */
+function removedSetIds(
+  baseSetIds: number[] | undefined,
+  sets: { setId: number }[],
+): number[] | undefined {
+  if (!baseSetIds) return undefined;
+  const proposed = new Set(sets.map((set) => set.setId));
+  return baseSetIds.filter((id) => !proposed.has(id));
+}
 
-  // Helper: create a set and its nested matches/playerSessions/playerStats and connect winners
-  async function createSetWithMatches(
-    tx: Prisma.TransactionClient,
-    session: SessionSelect,
-    set: ProposedData["proposedData"]["sets"][number],
-  ) {
-    const newSet = await tx.gameSet.create({
-      data: { sessionId: session.sessionId },
-    });
-
-    if (set.setWinners && set.setWinners.length > 0) {
-      await tx.gameSet.update({
-        where: { setId: newSet.setId },
-        data: {
-          setWinners: {
-            connect: set.setWinners.map((w) => ({ playerId: w.playerId })),
-          },
-        },
-      });
-    }
-
-    for (let m = 0; m < (set.matches || []).length; m++) {
-      await createMatchAndNested(tx, session, newSet.setId, set.matches[m]);
-    }
-  }
-
-  // Helper: replace all sets for a session
-  async function replaceAllSets(
-    tx: Prisma.TransactionClient,
-    session: SessionSelect,
-    proposedSets: ProposedData["proposedData"]["sets"],
-  ) {
-    await tx.gameSet.deleteMany({ where: { sessionId: session.sessionId } });
-
-    for (let i = 0; i < proposedSets.length; i++) {
-      await createSetWithMatches(tx, session, proposedSets[i]);
-    }
-  }
-
-  // In-place updates are only safe when the proposal is a 1:1 match of the
-  // existing sets. Otherwise (sets added/removed/swapped) replace them all so
-  // no proposed set is silently skipped.
-  function canUpdateSetsInPlace(
-    session: SessionSelect,
-    proposedSets: ProposedData["proposedData"]["sets"],
-  ) {
-    const existingIds = new Set(session.sets.map((s) => s.setId));
-    const proposedIds = new Set(proposedSets.map((s) => s.setId));
-    return (
-      proposedSets.length === session.sets.length &&
-      proposedIds.size === proposedSets.length &&
-      [...proposedIds].every((id) => existingIds.has(id))
-    );
-  }
-
-  // Helper: update existing sets (1:1 by setId) by replacing winners and matches
-  async function updateExistingSets(
-    tx: Prisma.TransactionClient,
-    session: SessionSelect,
-    proposedSets: ProposedData["proposedData"]["sets"],
-  ) {
-    for (const set of proposedSets) {
-      const existingSet = session.sets.find((s) => set.setId === s.setId);
-      if (!existingSet)
-        throw new Error(`No existing set found for set ID ${set.setId}`);
-
-      // replace set winners (keeps previous approach, even if it uses a project-specific pattern)
-      await tx.gameSet.update({
-        where: { setId: existingSet.setId },
-        data: {
-          setWinners: {
-            set: set.setWinners?.map((w) => ({ playerId: w.playerId })) || [],
-          },
-        },
-      });
-
-      // remove existing matches for this set and recreate
-      await tx.match.deleteMany({ where: { setId: existingSet.setId } });
-
-      for (let m = 0; m < (set.matches || []).length; m++) {
-        await createMatchAndNested(
-          tx,
-          session,
-          existingSet.setId,
-          set.matches[m],
-        );
-      }
-    }
-  }
+/** Approve an edit: create a SessionRevision snapshot, apply changes to Session, mark request APPROVED */
+export async function approveEditRequest(editId: number, note?: string) {
+  const user = await requireAdmin();
+  if (!user) return { error: errorCodes.NotAuthenticated };
 
   try {
     await prisma.$transaction(async (tx) => {
@@ -330,32 +204,47 @@ export async function approveEditRequest(editId: number, note?: string) {
       });
       if (!session) throw new Error("Session not found");
 
-      const newJson = JSON.parse(edit.proposedData as string) as ProposedData;
+      const proposal = parseProposedData(edit.proposedData);
 
       await claimRequestForApproval(tx, editId, user, note);
-      await createRevision(tx, session, user.user?.email ?? null);
+      await tx.sessionRevision.create({
+        data: {
+          sessionId: session.sessionId,
+          snapshot: JSON.stringify(session, null, 2),
+          createdBy: user.user?.email ?? null,
+        },
+      });
+      await applyTopLevelUpdates(tx, session.sessionId, proposal);
 
-      // top-level updates
-      await applyTopLevelUpdates(
-        tx,
-        session.sessionId,
-        newJson.dirtyFields,
-        newJson.proposedData,
-      );
+      // Player stats carry the session date, so an edited date reaches every
+      // set's stats, including the sets that are not rewritten below.
+      const date = proposal.dirtyFields.date
+        ? new Date(proposal.proposedData.date)
+        : session.date;
+      if (proposal.dirtyFields.date)
+        await tx.playerStat.updateMany({
+          where: { playerSession: { sessionId: session.sessionId } },
+          data: { date },
+        });
 
-      const proposedSets = newJson.proposedData.sets || [];
-      // Recreated player stats carry the session date, so use the edited one.
-      const editedSession = newJson.dirtyFields.date
-        ? { ...session, date: new Date(newJson.proposedData.date) }
-        : session;
-
-      if (canUpdateSetsInPlace(session, proposedSets))
-        await updateExistingSets(tx, editedSession, proposedSets);
-      else await replaceAllSets(tx, editedSession, proposedSets);
-    });
+      // Only the sets this proposal changed are rewritten, so a stale proposal
+      // (a rename, or an edit to one set) can't undo newer edits to the rest.
+      if (hasChanges(proposal.dirtyFields.sets)) {
+        const sets = proposal.proposedData.sets || [];
+        await writeSessionTree(
+          tx,
+          { sessionId: session.sessionId, gameId: session.gameId, date },
+          sets,
+          {
+            replacingSetIds: session.sets.map((set) => set.setId),
+            onlySetIds: changedSetIds(proposal.dirtyFields.sets, sets),
+            removedSetIds: removedSetIds(proposal.baseSetIds, sets),
+          },
+        );
+      }
+    }, SESSION_TX_OPTIONS);
 
     revalidateSessionData();
-    after(() => console.log(`Edit ${editId} approved by ${user.user?.id}`));
     return { error: null };
   } catch (err) {
     console.error("approveEditRequest error", err);
@@ -364,10 +253,8 @@ export async function approveEditRequest(editId: number, note?: string) {
 }
 
 export async function rejectEditRequest(editId: number, note?: string) {
-  const user = await getAuthoritativeSession();
-  const adminUser = user?.user as AdminUser | undefined;
-  if (!user || adminUser?.role !== "admin")
-    return { error: errorCodes.NotAuthenticated };
+  const user = await requireAdmin();
+  if (!user) return { error: errorCodes.NotAuthenticated };
 
   try {
     // Only PENDING requests can be rejected; never flip an applied edit.

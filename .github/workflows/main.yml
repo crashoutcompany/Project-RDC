@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   ci:
-    uses: crashoutcompany/.github/.github/workflows/ci.yml@235f2a90b6c594065cdb96e656f2cd79a7e00476 # v1.5.0
+    uses: crashoutcompany/.github/.github/workflows/ci.yml@03bade3a0c168a59340fb8e338bf19b52c79f9bc # main 03bade3 (post-#16)
     with:
       install-flags: --ignore-scripts
       needs-prisma: true
@@ -22,5 +22,48 @@ jobs:
       use-prisma-neon: true
       sync-prisma-neon: true
       e2e-better-auth-url: http://127.0.0.1:3000
-      e2e-secrets: NEXT_PUBLIC_POSTHOG_HOST NEXT_PUBLIC_POSTHOG_KEY RESEND_API_KEY
+      e2e-branch-expires-minutes: 120
+      e2e-cleanup-stale: true
     secrets: inherit
+
+  # Checks the committed migrations on a throwaway Postgres: a fresh database,
+  # the db-push-baselined path (what the Neon parent and production look like),
+  # and that the migrations match prisma/schema.prisma.
+  migrations:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/ci?schema=public
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/ci?schema=public
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.1.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Migrate an empty database
+        run: pnpm db:migrate:ci
+      - name: Migrations match schema.prisma
+        run: pnpm exec prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+      - name: Migrate a db-push-created database (no _prisma_migrations)
+        run: |
+          echo 'DROP TABLE "_prisma_migrations";' | pnpm exec prisma db execute --stdin
+          pnpm db:migrate:ci
+          pnpm exec prisma migrate status

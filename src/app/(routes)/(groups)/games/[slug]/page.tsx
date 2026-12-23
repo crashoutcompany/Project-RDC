@@ -3,16 +3,13 @@ import { H1 } from "@/components/headings";
 import { Breadcrumbs } from "@/components/arcade/ui";
 import { getAllGames, getWinsPerPlayer } from "prisma/lib/games";
 import { getAllSessionsByGame } from "prisma/lib/admin";
-import Mariokart from "./_components/games/mariokart";
-import CallOfDuty from "./_components/games/callofduty";
-import RocketLeague from "./_components/games/rocketleague";
-import Speedrunners from "./_components/games/speedrunners";
-import LethalCompany from "./_components/games/lethalcompany";
-import MarvelRivals from "./_components/games/marvelrivals";
-import { gameImages, GamesEnum } from "@/lib/constants";
+import { StatBoard } from "./_components/stat-board";
+import { statBoardFor } from "./_helpers/stat-board";
+import { gameImages, gameSlug, GamesEnum } from "@/lib/games";
 import { getAllMembers } from "prisma/lib/members";
 import { NoMembers } from "../../members/_components/members";
-import { calcWinsPerPlayer } from "./_helpers/stats";
+import { calcRecentForm, calcWinsPerPlayer } from "./_helpers/stats";
+import { RecentFormStrip } from "./_components/dashboard/recent-form";
 import { Suspense } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { notFound } from "next/navigation";
@@ -38,7 +35,7 @@ export async function generateMetadata({
     return { title: "Games | RDC Stats Tracker" };
 
   const game = games.data.find(
-    (g) => g.gameName.replace(/\s/g, "").toLowerCase() === slug,
+    (g) => gameSlug(g.gameName) === slug,
   );
   if (!game) return { title: "Game not found | RDC Stats Tracker" };
 
@@ -55,7 +52,7 @@ export async function generateStaticParams() {
     return [{ slug: "__placeholder__" }];
 
   return games.data.map((game) => ({
-    slug: game.gameName.replace(/\s/g, "").toLowerCase(),
+    slug: gameSlug(game.gameName),
   }));
 }
 
@@ -94,12 +91,13 @@ async function GameDetailContent({
     return <NoGames />;
 
   const game = games.data.find(
-    (g) => g.gameName.replace(/\s/g, "").toLowerCase() === slug,
+    (g) => gameSlug(g.gameName) === slug,
   );
   if (!game) notFound();
 
-  const gameName = slug as GamesEnum;
-  const gameImagePath = gameImages[gameName];
+  const gameImagePath = Object.hasOwn(gameImages, slug)
+    ? gameImages[slug as GamesEnum]
+    : undefined;
   const gameImage = gameImagePath ? `/images/${gameImagePath}` : "";
 
   const [sessionsResult, membersResult, winsResult] = await Promise.all([
@@ -113,6 +111,7 @@ async function GameDetailContent({
   const winsData =
     winsResult.success && winsResult.data ? winsResult.data : { sessions: [] };
   const winsPerPlayer = calcWinsPerPlayer(winsData);
+  const recentForm = calcRecentForm(winsData);
 
   if (!membersResult.success || !membersResult.data) return <NoMembers />;
 
@@ -123,68 +122,25 @@ async function GameDetailContent({
     gameImage,
   );
 
-  let gameComponent: React.ReactNode;
-
-  switch (gameName) {
-    case GamesEnum.MarioKart8:
-      gameComponent = (
-        <Mariokart
-          game={game}
-          members={membersResult.data}
-          winsPerPlayer={winsPerPlayer}
-        />
-      );
-      break;
-    case GamesEnum.CallOfDuty:
-      gameComponent = (
-        <CallOfDuty
-          game={game}
-          members={membersResult.data}
-          winsPerPlayer={winsPerPlayer}
-        />
-      );
-      break;
-    case GamesEnum.RocketLeague:
-      gameComponent = (
-        <RocketLeague
-          game={game}
-          members={membersResult.data}
-          winsPerPlayer={winsPerPlayer}
-        />
-      );
-      break;
-    case GamesEnum.SpeedRunners:
-      gameComponent = (
-        <Speedrunners
-          game={game}
-          members={membersResult.data}
-          winsPerPlayer={winsPerPlayer}
-        />
-      );
-      break;
-    case GamesEnum.LethalCompany:
-      gameComponent = (
-        <LethalCompany
-          game={game}
-          members={membersResult.data}
-          winsPerPlayer={winsPerPlayer}
-        />
-      );
-      break;
-    case GamesEnum.MarvelRivals:
-      gameComponent = (
-        <MarvelRivals
-          game={game}
-          members={membersResult.data}
-          winsPerPlayer={winsPerPlayer}
-        />
-      );
-      break;
-  }
+  // Games without a stat board (e.g. one just added by an admin) show none.
+  const statBoard = statBoardFor(slug);
+  const gameComponent = statBoard && (
+    <StatBoard
+      board={statBoard}
+      game={game}
+      members={membersResult.data}
+      winsPerPlayer={winsPerPlayer}
+    />
+  );
 
   return (
     <div data-testid="game-detail-content">
-      <GameDashboard data={dashboardData}>{gameComponent}</GameDashboard>
+      <GameDashboard
+        data={dashboardData}
+        recentForm={<RecentFormStrip form={recentForm} />}
+      >
+        {gameComponent}
+      </GameDashboard>
       <div className="mt-12">
         <GameRecords sessions={sessionsData} />
       </div>
