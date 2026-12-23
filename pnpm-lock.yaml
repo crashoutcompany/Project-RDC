@@ -38,8 +38,8 @@ importers:
         specifier: ^7.0.7
         version: 7.0.7(@standard-schema/spec@1.1.0)(ajv-formats@3.0.1(ajv@8.20.0))(ajv@8.20.0)(effect@3.22.5)(react-hook-form@7.88.0(react@19.3.1))(valibot@1.4.2(typescript@6.0.3))(zod@4.6.7)
       '@neondatabase/serverless':
-        specifier: ^1.0.1
-        version: 1.1.0
+        specifier: ^1.2.2
+        version: 1.2.2
       '@opentelemetry/api':
         specifier: ^1.10.0
         version: 1.10.0
@@ -1547,8 +1547,8 @@ packages:
     resolution: {integrity: sha512-OrBjiE2EtwXH19RFqs9WlJLInJk6aM+wdOfhipeHxqWDVYdgjeEw7/ghlO03gpvkK7K6sv+tEt7uO17yfdCwDQ==}
     engines: {node: '>=20.19.0'}
 
-  '@neondatabase/serverless@1.1.0':
-    resolution: {integrity: sha512-r3ZZhRjEcfEdKIZnoB1RusNgvHuaBRqfCzV4Gi+5A9yUX0S4HTws/ASWqt13wL4y4I+0rqsWGdA2w7EQXHi3+Q==}
+  '@neondatabase/serverless@1.2.2':
+    resolution: {integrity: sha512-Zkq+/V9o34IKntqe8c0JMjxQ+MLF/t695x4IXHMKchHk/rn8rqpC1oZ3qouh1UFMDr/nRlrCtSlcsaxTmeclJg==}
     engines: {node: '>=19.0.0'}
 
   '@next/env@16.5.3':
@@ -7681,7 +7681,7 @@ snapshots:
 
   '@neon/sdk@7.10.0': {}
 
-  '@neondatabase/serverless@1.1.0': {}
+  '@neondatabase/serverless@1.2.2': {}
 
   '@next/env@16.5.3': {}
 
@@ -8242,7 +8242,7 @@ snapshots:
 
   '@prisma/adapter-neon@7.10.1':
     dependencies:
-      '@neondatabase/serverless': 1.1.0
+      '@neondatabase/serverless': 1.2.2
       '@prisma/driver-adapter-utils': 7.10.1
       postgres-array: 3.0.4
 
