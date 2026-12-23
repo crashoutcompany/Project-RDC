@@ -7,6 +7,7 @@ import type {
   VisionPlayer,
 } from "@/lib/visionTypes";
 import { VisionResultCodes } from "../constants";
+import { STAT_CONFIGS } from "../stat-configs";
 import type { StatName } from "../stat-names";
 import { processPlayer, validateProcessedPlayer } from "./game-processor-utils";
 import type { GameProcessorSpec, WinnerRule } from "./game-specs";
@@ -87,6 +88,23 @@ function readPlayers(
 const statOf = (player: VisionPlayer, stat: StatName) =>
   Number(player.stats.find((s) => s.stat === stat)?.statValue);
 
+/**
+ * Whether a player's value can compete for the win. An unreadable stat is
+ * stored as "0" (see `validateVisionStatValue`) so the admin can fill it in,
+ * and that placeholder must not win: for a lowest-wins place it would beat
+ * 1st. So values the stat's rules call impossible (not a number, below
+ * `min`, or 0 where zero isn't allowed) sit out the comparison.
+ */
+const canWin = (player: VisionPlayer, stat: StatName) => {
+  const value = statOf(player, stat);
+  if (!Number.isFinite(value)) return false;
+  const rules = Object.values(STAT_CONFIGS).find((c) => c.name === stat)
+    ?.validationRules;
+  if (!rules) return true;
+  if (rules.min !== undefined && value < rules.min) return false;
+  return rules.allowZero || value !== 0;
+};
+
 type Winners = {
   winners: VisionPlayer[];
   /** The reader's winner label and the stats point at different teams. */
@@ -125,11 +143,13 @@ function pickWinners(
     return { winners: labelled?.players ?? [], disputed: labelled !== byTotal };
   }
 
-  if (players.length === 0) return { winners: [], disputed: false };
+  const contenders = players.filter((player) => canWin(player, rule.stat));
+  // Nobody has a readable value: propose no winner and let the admin pick.
+  if (contenders.length === 0) return { winners: [], disputed: false };
   const beats = (value: number, best: number) =>
     rule.by === "lowest" ? value < best : value > best;
-  // The first row keeps a tie (and wins if its own value is unreadable).
-  const winner = players.reduce((winner, player) =>
+  // The first row keeps a tie.
+  const winner = contenders.reduce((winner, player) =>
     beats(statOf(player, rule.stat), statOf(winner, rule.stat))
       ? player
       : winner,

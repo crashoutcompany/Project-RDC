@@ -108,6 +108,26 @@ describe("Mario Kart 8", () => {
     expect(result.status).toBe(REVIEW);
   });
 
+  it.each([
+    ["an OCR zero glyph", "Z"],
+    ["a missing value", undefined],
+    ["text", "DNF"],
+    ["a 0", "0"],
+  ])("never lets %s beat 1st", (_label, place) => {
+    const result = run(MK8, solo(["Mark", { mk8_place: place }], ["Dylan", { mk8_place: "1" }], ["Ben", { mk8_place: "2" }]));
+
+    expect(result.status).toBe(REVIEW);
+    expect(result.players[0].stats[0].statValue).toBe("0");
+    expect(result.winners).toEqual(["Dylan"]);
+  });
+
+  it("names no winner when no place is readable", () => {
+    const result = run(MK8, solo(["Mark", { mk8_place: "Z" }], ["Dylan", { mk8_place: undefined }]));
+
+    expect(result.status).toBe(REVIEW);
+    expect(result.winners).toEqual([]);
+  });
+
   it("reads Azure's 7th as 1st in a lobby of fewer than seven, and asks for review", () => {
     const result = run(MK8, solo(["Mark", { mk8_place: "7" }], ["Dylan", { mk8_place: "2" }]));
 
@@ -301,6 +321,12 @@ describe("Marvel Rivals", () => {
 
   it("names the player with the most kills as the winner", () => {
     expect(run(MR, match()).winners).toEqual(["Dylan"]);
+  });
+
+  it("still names a winner on 0 kills, which is a real score", () => {
+    const result = run(MR, solo(["Mark", { mr_kills: "0" }], ["Dylan", { mr_kills: "0" }]));
+
+    expect(result.winners).toEqual(["Mark"]);
   });
 
   it("gives a tie on kills to the first row", () => {
