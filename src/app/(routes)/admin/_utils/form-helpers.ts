@@ -274,15 +274,23 @@ const marioKart8MatchRule: MatchRule = (match) => {
     position: parseInt(stat.value),
   }));
   const firstPlace = positions.filter((p) => p.position === 1);
-  // The earliest player keeps a tie for the best position.
-  const best = positions.reduce(
+  // Unreadable places are stored as "0" for the admin to fill in. 0 is below
+  // MK8_POS min (1) and would beat 1st on a lowest-wins comparison, so it
+  // sits out — same rule as pickWinners / canWin.
+  const readable = positions.filter(
+    (p) => Number.isFinite(p.position) && p.position >= 1,
+  );
+  const best = readable.reduce(
     (best, current) => (current.position < best.position ? current : best),
     { playerId: 0, position: Infinity },
   );
 
   if (firstPlace.length > 1)
     issues.push({ message: "There can be only one 1st place player." });
-  if (best.playerId !== match.matchWinners.at(0)?.playerId)
+  if (
+    readable.length > 0 &&
+    best.playerId !== match.matchWinners.at(0)?.playerId
+  )
     issues.push({
       message:
         "The 1st place player and match winner must have the highest position.",

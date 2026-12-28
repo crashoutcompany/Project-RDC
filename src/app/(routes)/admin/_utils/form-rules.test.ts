@@ -99,6 +99,12 @@ describe("Mario Kart 8 match rules", () => {
     expect(check({ playerSessions: noFirst })).toEqual([]);
   });
 
+  it("accepts the best readable place when someone else's place is 0", () => {
+    const unread = [plays(MARK, { MK8_POS: "2" }), plays(DYLAN, { MK8_POS: "0" })];
+
+    expect(check({ playerSessions: unread })).toEqual([]);
+  });
+
   it("requires exactly one winner", () => {
     expect(check({ matchWinners: [MARK, DYLAN] })).toEqual([
       ["A match must have exactly one winner.", MATCH_PATH],
@@ -117,6 +123,29 @@ describe("Mario Kart 8 match rules", () => {
     expect(check({ playerSessions: tied })).toEqual([
       ["There can be only one 1st place player.", MATCH_PATH],
     ]);
+  });
+
+  it("does not let an unreadable place beat 1st", () => {
+    const unread = [
+      plays(MARK, { MK8_POS: "0" }),
+      plays(DYLAN, { MK8_POS: "1" }),
+      plays(BEN, { MK8_POS: "2" }),
+    ];
+
+    expect(check({ matchWinners: [DYLAN], playerSessions: unread })).toEqual([]);
+    expect(check({ matchWinners: [MARK], playerSessions: unread })).toEqual([
+      [
+        "The 1st place player and match winner must have the highest position.",
+        MATCH_PATH,
+      ],
+    ]);
+  });
+
+  it("does not require a specific winner when no place is readable", () => {
+    const unread = [plays(MARK, { MK8_POS: "0" }), plays(DYLAN, { MK8_POS: "0" })];
+
+    expect(check({ matchWinners: [MARK], playerSessions: unread })).toEqual([]);
+    expect(check({ matchWinners: [DYLAN], playerSessions: unread })).toEqual([]);
   });
 });
 
