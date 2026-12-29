@@ -17,11 +17,9 @@ import {
   Heading,
 } from "@/components/arcade/ui";
 import {
-  getArenas,
   getArenasForYear,
   getRoster,
-  sorryRanks,
-  sorryScale,
+  heroStats,
   type Arena,
 } from "@/lib/rdc-stats";
 import {
@@ -129,10 +127,9 @@ async function MemberDetailContent({
   ]);
   // Roster and record keys are lowercase; URLs may not be.
   const key = slug.toLowerCase();
-  const [member, roster, arenas, gameSessions] = await Promise.all([
+  const [member, roster, gameSessions] = await Promise.all([
     getMember(slug),
     getRoster(),
-    getArenas(),
     getAllGameSessions(),
   ]);
 
@@ -142,13 +139,13 @@ async function MemberDetailContent({
   const fighter = roster[index];
   if (!fighter) notFound();
 
-  // The hero (sorry rank, health) stays all-time; every section below it
-  // reads `data`, `stageArenas` and the year's sessions.
-  const sorryRank = sorryRanks(sorryScale(roster, arenas)).get(key);
+  // Every section, the hero included, reads `data`, `stageArenas` and the
+  // year's sessions.
   const years = memberYears(member.data);
   const year = parseYear(rawYear, years);
   const data = memberForYear(member.data, year);
   const stageArenas = await getArenasForYear(year);
+  const hero = heroStats(roster, stageArenas, key, year);
   const wins = {
     matches: data.matchWins.length,
     sets: data.setWins.length,
@@ -195,20 +192,20 @@ async function MemberDetailContent({
               {name}
             </h1>
             <p className="ac-label text-ac-cream mt-1 tracking-wider">
-              Sorry rank{" "}
-              <span className="text-ac-gold">
-                #{sorryRank ?? "--"} / {roster.length}
+              Sorry rank{year === null ? "" : ` ${year}`}{" "}
+              <span className="text-ac-gold" data-testid="hero-sorry-rank">
+                #{hero.sorryRank ?? "--"} / {roster.length}
               </span>
             </p>
             <div className="border-ac-cream bg-ac-ink/70 mt-4 max-w-md border-2 p-3">
               <div className="ac-label mb-2 flex justify-between">
                 <span className="text-ac-gold">Health</span>
-                <span className="text-ac-cream">
-                  {fighter.wins ? `${fighter.wins} MK8 wins` : "No wins yet"}
+                <span className="text-ac-cream" data-testid="hero-wins">
+                  {hero.winsLabel}
                 </span>
               </div>
               <HpBar
-                value={fighter.hp}
+                value={hero.hp}
                 variant="p1"
                 className="h-4"
                 label={`${name} health`}

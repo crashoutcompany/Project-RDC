@@ -195,15 +195,35 @@ export const getArenas = cache(async (): Promise<Arena[]> => {
 export const getArenasForYear = (year: YearFilter) =>
   year === null ? getArenas() : loadArenas(year);
 
-export const getRoster = cache(async (): Promise<Fighter[]> => {
-  const [members, arenas] = await Promise.all([getAllMembers(), getArenas()]);
-  if (!members.success || !members.data) return [];
-
+/**
+ * A member's form in the featured arena: match wins, share of its matches,
+ * and HP-bar fill relative to the arena leader. Pass year-filtered arenas
+ * for a single year.
+ */
+export function featuredForm(
+  arenas: Arena[],
+  slug: string,
+): Pick<Fighter, "wins" | "winShare" | "hp"> {
   const featured = arenas.find((a) => a.slug === FEATURED_ARENA);
   const leaderWins = Math.max(
     0,
     ...Object.values(featured?.records ?? {}).map((r) => r.matches),
   );
+  const wins =
+    featured && featured.matches > 0
+      ? (featured.records[slug]?.matches ?? 0)
+      : null;
+  return {
+    wins: wins || null,
+    winShare: wins && featured ? wins / featured.matches : null,
+    hp: wins && leaderWins ? wins / leaderWins : 0,
+  };
+}
+
+export const getRoster = cache(async (): Promise<Fighter[]> => {
+  const [members, arenas] = await Promise.all([getAllMembers(), getArenas()]);
+  if (!members.success || !members.data) return [];
+
   const order = (name: string) => {
     const i = ROSTER_ORDER.indexOf(name.toLowerCase());
     return i === -1 ? ROSTER_ORDER.length : i;
@@ -213,21 +233,46 @@ export const getRoster = cache(async (): Promise<Fighter[]> => {
     .sort((a, b) => order(a.playerName) - order(b.playerName))
     .map((member) => {
       const slug = member.playerName.toLowerCase();
-      const wins =
-        featured && featured.matches > 0
-          ? (featured.records[slug]?.matches ?? 0)
-          : null;
       return {
         playerId: member.playerId,
         name: member.playerName,
         slug,
         art: getFighterArt(member.playerName),
-        wins: wins || null,
-        winShare: wins && featured ? wins / featured.matches : null,
-        hp: wins && leaderWins ? wins / leaderWins : 0,
+        ...featuredForm(arenas, slug),
       };
     });
 });
+
+export type HeroStats = Pick<Fighter, "wins" | "hp"> & {
+  /** #1 is the sorriest; null when the member has no ranked wins. */
+  sorryRank: number | null;
+  /** The Health line, e.g. "12 MK8 wins in 2025". */
+  winsLabel: string;
+};
+
+/**
+ * The member-profile hero (sorry rank, health bar and its MK8 wins line) for
+ * the arenas given: all-time `getArenas()`, or `getArenasForYear(year)`.
+ */
+export function heroStats(
+  roster: Fighter[],
+  arenas: Arena[],
+  slug: string,
+  year: YearFilter = null,
+): HeroStats {
+  const { wins, hp } = featuredForm(arenas, slug);
+  const suffix = year === null ? "" : ` in ${year}`;
+  return {
+    wins,
+    hp,
+    sorryRank: sorryRanks(sorryScale(roster, arenas)).get(slug) ?? null,
+    winsLabel: wins
+      ? `${wins} MK8 ${wins === 1 ? "win" : "wins"}${suffix}`
+      : year === null
+        ? "No wins yet"
+        : `No wins${suffix}`,
+  };
+}
 
 /** Top `count` players by match wins in an arena. `slug` is the lookup key. */
 export function topFive(arena: Arena | undefined, count = 5) {

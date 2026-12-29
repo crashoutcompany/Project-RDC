@@ -61,7 +61,7 @@ import {
   trendByMonth,
 } from "../member-profile";
 import { dayWinStreaks, primesByGame } from "../streaks";
-import { getArenasForYear } from "../rdc-stats";
+import { getArenasForYear, heroStats, type Fighter } from "../rdc-stats";
 
 describe("parseYear", () => {
   const years = [2025, 2024];
@@ -248,5 +248,42 @@ describe("getArenasForYear (record by stage)", () => {
     expect(arena.sessions).toBe(1);
     expect(arena.records.mark).toMatchObject({ matches: 1, sets: 1, days: 1 });
     expect(arena.records.ben).toBeUndefined();
+  });
+});
+
+describe("heroStats (member profile hero)", () => {
+  const roster = ["mark", "ben"].map((slug) => ({ slug }) as Fighter);
+
+  it("shows all-time MK8 wins, health and sorry rank for All time", async () => {
+    const arenas = await getArenasForYear(null);
+    expect(heroStats(roster, arenas, "mark")).toEqual({
+      wins: 2,
+      hp: 1,
+      sorryRank: 2,
+      winsLabel: "2 MK8 wins",
+    });
+    expect(heroStats(roster, arenas, "ben")).toEqual({
+      wins: 1,
+      hp: 0.5,
+      sorryRank: 1,
+      winsLabel: "1 MK8 win",
+    });
+  });
+
+  it("follows the chosen year", async () => {
+    const arenas = await getArenasForYear(2025);
+    expect(heroStats(roster, arenas, "mark", 2025)).toEqual({
+      wins: 1,
+      hp: 1,
+      sorryRank: 1,
+      winsLabel: "1 MK8 win in 2025",
+    });
+    // Ben has no 2025 wins: empty bar, no rank.
+    expect(heroStats(roster, arenas, "ben", 2025)).toEqual({
+      wins: null,
+      hp: 0,
+      sorryRank: null,
+      winsLabel: "No wins in 2025",
+    });
   });
 });
