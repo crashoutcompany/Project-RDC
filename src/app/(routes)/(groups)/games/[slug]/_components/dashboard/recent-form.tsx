@@ -1,9 +1,6 @@
 import Link from "next/link";
 import { formatSessionDate } from "@/lib/utils";
-import {
-  RECENT_FORM_SESSIONS,
-  type RecentForm,
-} from "../../_helpers/stats";
+import { recentFormCaption, type RecentForm } from "../../_helpers/stats";
 
 /**
  * Compact strip of the crew's last sessions on this game: each tile is one
@@ -11,13 +8,19 @@ import {
  */
 export function RecentFormStrip({ form }: { form: RecentForm }) {
   return (
-    <section data-testid="recent-form-strip" aria-labelledby="recent-form-title">
+    <section
+      data-testid="recent-form-strip"
+      aria-labelledby="recent-form-title"
+    >
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="recent-form-title" className="ac-title text-ac-cream text-2xl">
           Recent <span className="text-ac-gold">form</span>
         </h2>
-        <p className="text-ac-cream/70 text-sm">
-          Last {RECENT_FORM_SESSIONS} sessions &middot; who won the day
+        <p
+          className="text-ac-cream/70 text-sm"
+          data-testid="recent-form-caption"
+        >
+          {recentFormCaption(form.sessions.length)}
         </p>
       </div>
 
@@ -48,7 +51,10 @@ export function RecentFormStrip({ form }: { form: RecentForm }) {
             ))}
           </ol>
           {form.daysWon.length > 0 && (
-            <p className="text-ac-cream/80 mt-3 text-sm" data-testid="recent-form-days-won">
+            <p
+              className="text-ac-cream/80 mt-3 text-sm"
+              data-testid="recent-form-days-won"
+            >
               <span className="text-ac-cream/60">Days won: </span>
               {form.daysWon
                 .map(({ player, days }) => `${player} ${days}`)

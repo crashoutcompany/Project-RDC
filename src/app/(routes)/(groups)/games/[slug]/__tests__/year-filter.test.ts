@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { assembleDashboardData, type Sessions } from "../_helpers/dashboard";
 import { calcRecentForm, calcWinsPerPlayer } from "../_helpers/stats";
-import { statTotalsFromSessions } from "../_helpers/stat-board";
+import {
+  buildStatBoard,
+  captionFor,
+  STAT_BOARDS,
+  statTotalsFromSessions,
+} from "../_helpers/stat-board";
+import { recentFormCaption } from "../_helpers/stats";
+import { GamesEnum } from "@/lib/games";
 import { dayWinStreaks, gameRecords } from "@/lib/streaks";
 import { filterByYear, parseYear, yearsOf } from "@/lib/year-filter";
 
@@ -157,5 +164,84 @@ describe("game dashboard year filter", () => {
       { playerId: 1, statName: "MK8_POS", sum: 3, avg: 1.5 },
       { playerId: 2, statName: "MK8_POS", sum: null, avg: null },
     ]);
+  });
+});
+
+describe("stat chart captions by year", () => {
+  const captions = (year: number | null) =>
+    Object.values(STAT_BOARDS).flatMap((board) =>
+      buildStatBoard(board, [], [], year).charts.flatMap((c) => [
+        c.title,
+        c.description,
+      ]),
+    );
+
+  it("keeps the all-time wording for All time", () => {
+    const all = captions(null);
+    expect(all).toContain("Average race position all time");
+    expect(all).toContain("Kills all time");
+    expect(all).toContain("Goals scored all time");
+    expect(all).toContain("Assists All Time");
+  });
+
+  it("never says all time once a year is picked", () => {
+    const y25 = captions(2025);
+    expect(y25.filter((c) => /all[ -]time/i.test(c))).toEqual([]);
+    // Every caption that said "all time" names the year instead.
+    const rewritten = captions(null).filter((c) => /all time/i.test(c)).length;
+    expect(y25.filter((c) => c.includes("in 2025"))).toHaveLength(rewritten);
+  });
+
+  it.each([
+    ["Average race position all time", "Average race position in 2025"],
+    ["Kills all time", "Kills in 2025"],
+    ["Goals scored all time", "Goals scored in 2025"],
+    ["Assists All Time", "Assists in 2025"],
+    ["All time Assists", "Assists in 2025"],
+    [
+      "Triple, quadra, penta and hexa kills all time",
+      "Triple, quadra, penta and hexa kills in 2025",
+    ],
+    ["Average Score", "Average Score"],
+  ])("rewrites %j for 2025", (text, expected) => {
+    expect(captionFor(text, 2025)).toBe(expected);
+    expect(captionFor(text, null)).toBe(text);
+  });
+
+  it("labels the MK8, Call of Duty and Rocket League boards with the year", () => {
+    const description = (slug: GamesEnum, key: string) =>
+      buildStatBoard(STAT_BOARDS[slug], [], [], 2024).charts.find(
+        (c) => c.dataKey === key,
+      )?.description;
+    expect(description(GamesEnum.MarioKart8, "pos.avg")).toBe(
+      "Average race position in 2024",
+    );
+    expect(description(GamesEnum.CallOfDuty, "kills.sum")).toBe(
+      "Kills in 2024",
+    );
+    expect(description(GamesEnum.RocketLeague, "goals.sum")).toBe(
+      "Goals scored in 2024",
+    );
+  });
+});
+
+describe("recent form caption", () => {
+  it.each([
+    [5, "Last 5 sessions · who won the day"],
+    [3, "Last 3 sessions · who won the day"],
+    [2, "Last 2 sessions · who won the day"],
+    [1, "Last session · who won the day"],
+    [0, "Who won the day"],
+  ])("with %i sessions shown reads %j", (shown, caption) => {
+    expect(recentFormCaption(shown)).toBe(caption);
+  });
+
+  it("counts the sessions in the chosen year, not 5", () => {
+    expect(recentFormCaption(pageFor("2024").recentForm.sessions.length)).toBe(
+      "Last 2 sessions · who won the day",
+    );
+    expect(
+      recentFormCaption(pageFor(undefined).recentForm.sessions.length),
+    ).toBe("Last 4 sessions · who won the day");
   });
 });

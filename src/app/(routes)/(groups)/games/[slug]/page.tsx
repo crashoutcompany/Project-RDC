@@ -129,6 +129,7 @@ async function GameDetailContent({
       statTotals={
         year === null ? undefined : statTotalsFromSessions(sessionsData)
       }
+      year={year}
     />
   );
 

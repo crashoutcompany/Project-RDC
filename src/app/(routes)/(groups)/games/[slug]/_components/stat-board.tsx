@@ -12,6 +12,7 @@ import {
   type StatTotal,
 } from "../_helpers/stat-board";
 import type { Members } from "../page";
+import type { YearFilter } from "@/lib/year-filter";
 import { ChartGrid, CustomChart } from "./charts";
 import { TabbedChart } from "./tabbed-chart";
 
@@ -27,6 +28,7 @@ export async function StatBoard({
   members,
   winsPerPlayer,
   statTotals,
+  year = null,
 }: {
   board: StatBoardConfig;
   game: { gameId: number; gameName: string };
@@ -34,6 +36,8 @@ export async function StatBoard({
   winsPerPlayer: unknown[];
   /** Year-filtered totals; omit for the all-time query. */
   statTotals?: StatTotal[];
+  /** The year shown, for chart captions; null for all time. */
+  year?: YearFilter;
 }) {
   const totals = statTotals
     ? { success: true as const, data: statTotals }
@@ -69,7 +73,12 @@ export async function StatBoard({
       </ChartGrid>
     );
 
-  const { rows, charts, config } = buildStatBoard(board, members, totals.data);
+  const { rows, charts, config } = buildStatBoard(
+    board,
+    members,
+    totals.data,
+    year,
+  );
 
   if (rows.length === 0 && board.emptyMessage)
     return (
