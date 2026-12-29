@@ -40,7 +40,10 @@ describe("getMember", () => {
           where: { set: APPROVED_SET },
           select: { matchId: true, set: { select: { session: SESSION } } },
         },
-        setWins: { where: APPROVED_SET },
+        setWins: {
+          where: APPROVED_SET,
+          select: { setId: true, session: { select: { date: true } } },
+        },
         dayWins: { where: { isApproved: true } },
         mvpOf: {
           where: { isApproved: true },
@@ -49,7 +52,15 @@ describe("getMember", () => {
         },
         playerStats: {
           where: { playerSession: { set: APPROVED_SET } },
-          include: { game: true, gameStat: true },
+          include: {
+            game: true,
+            gameStat: true,
+            playerSession: {
+              select: {
+                set: { select: { session: { select: { date: true } } } },
+              },
+            },
+          },
         },
         playerSessions: {
           where: { set: APPROVED_SET },

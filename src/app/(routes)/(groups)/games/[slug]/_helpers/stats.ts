@@ -36,6 +36,16 @@ export const calcWinsPerPlayer = (
 
 export const RECENT_FORM_SESSIONS = 5;
 
+/**
+ * The Recent form caption for the sessions actually shown: "Last 5 sessions"
+ * only when there are 5, "Last 3 sessions" or "Last session" when fewer.
+ */
+export function recentFormCaption(shown: number): string {
+  if (shown === 0) return "Who won the day";
+  const sessions = shown === 1 ? "Last session" : `Last ${shown} sessions`;
+  return `${sessions} · who won the day`;
+}
+
 export type RecentForm = {
   sessions: {
     sessionId: number;
@@ -68,11 +78,13 @@ export const calcRecentForm = (
 
   const tally = new Map<string, number>();
   for (const { dayWinners } of sessions)
-    for (const player of dayWinners) tally.set(player, (tally.get(player) ?? 0) + 1);
+    for (const player of dayWinners)
+      tally.set(player, (tally.get(player) ?? 0) + 1);
 
-  const daysWon = Array.from(tally, ([player, days]) => ({ player, days })).sort(
-    (a, b) => b.days - a.days,
-  );
+  const daysWon = Array.from(tally, ([player, days]) => ({
+    player,
+    days,
+  })).sort((a, b) => b.days - a.days);
 
   return { sessions, daysWon };
 };

@@ -16,12 +16,22 @@ import {
   ArcadeButton,
   Heading,
 } from "@/components/arcade/ui";
-import { getArenas, getRoster, sorryRanks, sorryScale } from "@/lib/rdc-stats";
+import {
+  getArenasForYear,
+  getRoster,
+  heroStats,
+  type Arena,
+} from "@/lib/rdc-stats";
 import {
   bestSessions,
+  memberForYear,
+  memberYears,
   statBreakdown,
   trendByMonth,
+  type BestSession,
+  type GameBreakdown,
   type StatLine,
+  type TrendPoint,
 } from "@/lib/member-profile";
 import { dayWinStreaks, primesByGame } from "@/lib/streaks";
 import { getAllGameSessions } from "@/lib/streaks-data";
@@ -30,6 +40,17 @@ import {
   type GameStreakRow,
 } from "./_components/member-streaks";
 import { cn, formatSessionDate } from "@/lib/utils";
+import { YearSwitcher } from "@/components/year-switcher";
+import { filterByYear, parseYear, type YearFilter } from "@/lib/year-filter";
+
+type Params = Promise<{ slug: string }>;
+type SearchParams = Promise<{ year?: string | string[] }>;
+type MvpAward = {
+  sessionId: number;
+  sessionName: string;
+  date: Date;
+  Game: { gameName: string };
+};
 
 export async function generateMetadata({
   params,
@@ -64,8 +85,10 @@ export async function generateStaticParams() {
 
 export default function Page({
   params,
+  searchParams,
 }: {
-  params: Promise<{ slug: string }>;
+  params: Params;
+  searchParams: SearchParams;
 }) {
   return (
     <>
@@ -84,7 +107,7 @@ export default function Page({
         </div>
       </div>
       <Suspense fallback={<Skeleton className="mx-auto h-96 max-w-6xl" />}>
-        <MemberDetailContent params={params} />
+        <MemberDetailContent params={params} searchParams={searchParams} />
       </Suspense>
     </>
   );
@@ -92,17 +115,21 @@ export default function Page({
 
 async function MemberDetailContent({
   params,
+  searchParams,
 }: {
-  params: Promise<{ slug: string }>;
+  params: Params;
+  searchParams: SearchParams;
 }) {
   await connection();
-  const { slug } = await params;
+  const [{ slug }, { year: rawYear }] = await Promise.all([
+    params,
+    searchParams,
+  ]);
   // Roster and record keys are lowercase; URLs may not be.
   const key = slug.toLowerCase();
-  const [member, roster, arenas, gameSessions] = await Promise.all([
+  const [member, roster, gameSessions] = await Promise.all([
     getMember(slug),
     getRoster(),
-    getArenas(),
     getAllGameSessions(),
   ]);
 
@@ -112,26 +139,35 @@ async function MemberDetailContent({
   const fighter = roster[index];
   if (!fighter) notFound();
 
-  const sorryRank = sorryRanks(sorryScale(roster, arenas)).get(key);
+  // Every section, the hero included, reads `data`, `stageArenas` and the
+  // year's sessions.
+  const years = memberYears(member.data);
+  const year = parseYear(rawYear, years);
+  const data = memberForYear(member.data, year);
+  const stageArenas = await getArenasForYear(year);
+  const hero = heroStats(roster, stageArenas, key, year);
   const wins = {
-    matches: member.data.matchWins.length,
-    sets: member.data.setWins.length,
-    days: member.data.dayWins.length,
+    matches: data.matchWins.length,
+    sets: data.setWins.length,
+    days: data.dayWins.length,
   };
-  const name = member.data.playerName;
-  const breakdown = statBreakdown(member.data.playerStats);
-  const trend = trendByMonth(member.data.playerSessions, member.data.matchWins);
-  const best = bestSessions(member.data.playerSessions, member.data.matchWins);
-  const mvps = member.data.mvpOf;
+  const name = data.playerName;
+  const breakdown = statBreakdown(data.playerStats);
+  const trend = trendByMonth(data.playerSessions, data.matchWins);
+  const best = bestSessions(data.playerSessions, data.matchWins);
+  const mvps = data.mvpOf;
   const primes = new Map(
-    primesByGame(member.data.playerSessions, member.data.matchWins).map(
+    primesByGame(data.playerSessions, data.matchWins).map(
       ({ gameName, prime }) => [gameName, prime],
     ),
   );
   const streakRows: GameStreakRow[] = gameSessions
     .map(({ gameName, sessions }) => ({
       gameName,
-      streak: dayWinStreaks(sessions).find((s) => s.player === name) ?? null,
+      streak:
+        dayWinStreaks(filterByYear(sessions, year)).find(
+          (s) => s.player === name,
+        ) ?? null,
       prime: primes.get(gameName) ?? null,
     }))
     .filter((row) => row.streak || row.prime);
@@ -156,20 +192,20 @@ async function MemberDetailContent({
               {name}
             </h1>
             <p className="ac-label text-ac-cream mt-1 tracking-wider">
-              Sorry rank{" "}
-              <span className="text-ac-gold">
-                #{sorryRank ?? "--"} / {roster.length}
+              Sorry rank{year === null ? "" : ` ${year}`}{" "}
+              <span className="text-ac-gold" data-testid="hero-sorry-rank">
+                #{hero.sorryRank ?? "--"} / {roster.length}
               </span>
             </p>
             <div className="border-ac-cream bg-ac-ink/70 mt-4 max-w-md border-2 p-3">
               <div className="ac-label mb-2 flex justify-between">
                 <span className="text-ac-gold">Health</span>
-                <span className="text-ac-cream">
-                  {fighter.wins ? `${fighter.wins} MK8 wins` : "No wins yet"}
+                <span className="text-ac-cream" data-testid="hero-wins">
+                  {hero.winsLabel}
                 </span>
               </div>
               <HpBar
-                value={fighter.hp}
+                value={hero.hp}
                 variant="p1"
                 className="h-4"
                 label={`${name} health`}
@@ -179,179 +215,15 @@ async function MemberDetailContent({
         </div>
       </section>
 
-      <section className="ac-grid bg-ac-ink">
-        <div className="mx-auto max-w-6xl px-4 py-12">
-          <Heading lead="Win summary" className="text-ac-gold mb-6" />
-          <dl className="grid gap-5 sm:grid-cols-3">
-            <WinBox
-              label="Matches won"
-              value={wins.matches}
-              tone="border-ac-gold text-ac-gold"
-            />
-            <WinBox
-              label="Sets won"
-              value={wins.sets}
-              tone="border-[#6b8cff] text-[#6b8cff]"
-            />
-            <WinBox
-              label="Days won"
-              value={wins.days}
-              tone="border-ac-red text-ac-red"
-            />
-          </dl>
-          {wins.matches === 0 ? (
-            <p className="text-ac-cream/70 mt-3">
-              The first one is always the hardest.
-            </p>
-          ) : null}
-        </div>
-      </section>
-
-      <section className="bg-black">
-        <div className="mx-auto max-w-6xl px-4 py-12">
-          <Heading lead="Stage breakdown" className="text-ac-gold mb-6" />
-          {breakdown.length === 0 ? (
-            <p className="text-ac-cream/70">No stage stats recorded yet.</p>
-          ) : (
-            breakdown.map((game) => (
-              <div key={game.gameSlug} className="mb-8 last:mb-0">
-                <Eyebrow>{game.gameName}</Eyebrow>
-                <dl className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  {game.stats.map((stat) => (
-                    <StatTile
-                      key={`${stat.statName}-${stat.kind}`}
-                      stat={stat}
-                    />
-                  ))}
-                </dl>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
-
-      <section className="ac-grid bg-ac-ink">
-        <div className="mx-auto grid max-w-6xl gap-12 px-4 py-12 md:grid-cols-2">
-          <div>
-            <Heading lead="Win rate by month" className="text-ac-gold mb-6" />
-            {trend.length === 0 ? (
-              <p className="text-ac-cream/70">No matches played yet.</p>
-            ) : (
-              <WinRateTrend data={trend} />
-            )}
-          </div>
-          <div className="grid gap-10">
-            <div>
-              <Heading lead="MVP awards" className="text-ac-gold mb-4" />
-              <p className="ac-title text-ac-gold text-5xl">{mvps.length}</p>
-              {mvps.length === 0 ? (
-                <p className="text-ac-cream/70 mt-2">No MVP awards yet.</p>
-              ) : (
-                <ul className="mt-4 grid gap-2">
-                  {mvps.map((mvp) => (
-                    <li key={mvp.sessionId}>
-                      <Link
-                        href={`/sessions/${mvp.sessionId}`}
-                        className="ac-label text-ac-cream hover:text-ac-gold"
-                      >
-                        ▶ {mvp.sessionName}
-                      </Link>
-                      <span className="text-ac-cream/60 ml-3 text-sm">
-                        {mvp.Game.gameName} · {formatSessionDate(mvp.date)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-            <div>
-              <Heading lead="Best sessions" className="text-ac-gold mb-4" />
-              {best.length === 0 ? (
-                <p className="text-ac-cream/70">No match wins yet.</p>
-              ) : (
-                <ol className="grid gap-2">
-                  {best.map((s) => (
-                    <li key={s.sessionId}>
-                      <Link
-                        href={`/sessions/${s.sessionId}`}
-                        className="ac-label text-ac-cream hover:text-ac-gold"
-                      >
-                        {s.sessionName}
-                      </Link>
-                      <span className="text-ac-gold ml-3 tabular-nums">
-                        {s.wins}/{s.matches} wins ({Math.round(s.rate * 100)}%)
-                      </span>
-                      <span className="text-ac-cream/60 ml-3 text-sm">
-                        {s.gameName} · {formatSessionDate(s.date)}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="bg-black">
-        <div className="mx-auto max-w-6xl px-4 py-12">
-          <div className="mb-6 flex items-end justify-between">
-            <Heading lead="Record by stage" />
-            <p className="text-ac-cream/70 text-sm">
-              Lower avg. rank is better.
-            </p>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] border-separate border-spacing-y-2">
-              <thead>
-                <tr className="ac-label text-ac-cream/70 text-left">
-                  <th className="px-4 font-bold">Stage</th>
-                  <th className="px-4 text-right font-bold">Avg rank</th>
-                  <th className="px-4 text-right font-bold">Matches</th>
-                  <th className="px-4 text-right font-bold">Sets</th>
-                  <th className="px-4 text-right font-bold">Days</th>
-                  <th className="sr-only">Link</th>
-                </tr>
-              </thead>
-              <tbody>
-                {arenas.map((arena) => {
-                  const r = arena.records[key];
-                  return (
-                    <tr key={arena.slug} className="bg-ac-ink">
-                      <td className="relative py-3 pr-4 pl-6">
-                        <span
-                          className={cn(
-                            "absolute inset-y-0 left-0 w-1.5",
-                            ARENA_BAR[arena.slug],
-                          )}
-                        />
-                        <span className="ac-label text-ac-cream/60 mr-3">
-                          {String(arena.index).padStart(2, "0")}
-                        </span>
-                        <span className="ac-title text-ac-cream text-xs">
-                          {arena.name}
-                        </span>
-                      </td>
-                      <Num>{r?.avgPos ? r.avgPos.toFixed(1) : "--.-"}</Num>
-                      <Num>{r?.matches ?? 0}</Num>
-                      <Num>{r?.sets ?? 0}</Num>
-                      <Num>{r?.days ?? 0}</Num>
-                      <td className="px-4 text-right">
-                        <Link
-                          href={`/games/${arena.slug}`}
-                          className="ac-label text-ac-gold hover:text-ac-cream"
-                        >
-                          ▶ Stage
-                        </Link>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
+      <WinSummary
+        years={years}
+        year={year}
+        pathname={`/members/${key}`}
+        wins={wins}
+      />
+      <StageBreakdown breakdown={breakdown} />
+      <FormAndAwards trend={trend} mvps={mvps} best={best} />
+      <RecordByStage arenas={stageArenas} playerKey={key} />
 
       <section className="ac-grid bg-ac-ink">
         <div className="mx-auto max-w-6xl px-4 py-12">
@@ -375,6 +247,221 @@ async function MemberDetailContent({
         </div>
       </section>
     </div>
+  );
+}
+
+function WinSummary({
+  years,
+  year,
+  pathname,
+  wins,
+}: {
+  years: number[];
+  year: YearFilter;
+  pathname: string;
+  wins: { matches: number; sets: number; days: number };
+}) {
+  return (
+    <section className="ac-grid bg-ac-ink">
+      <div className="mx-auto max-w-6xl px-4 py-12">
+        <YearSwitcher
+          years={years}
+          selected={year}
+          pathname={pathname}
+          className="mb-8"
+        />
+        <Heading lead="Win summary" className="text-ac-gold mb-6" />
+        <dl className="grid gap-5 sm:grid-cols-3">
+          <WinBox
+            label="Matches won"
+            value={wins.matches}
+            tone="border-ac-gold text-ac-gold"
+          />
+          <WinBox
+            label="Sets won"
+            value={wins.sets}
+            tone="border-[#6b8cff] text-[#6b8cff]"
+          />
+          <WinBox
+            label="Days won"
+            value={wins.days}
+            tone="border-ac-red text-ac-red"
+          />
+        </dl>
+        {wins.matches === 0 ? (
+          <p className="text-ac-cream/70 mt-3">
+            The first one is always the hardest.
+          </p>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function StageBreakdown({ breakdown }: { breakdown: GameBreakdown[] }) {
+  return (
+    <section className="bg-black">
+      <div className="mx-auto max-w-6xl px-4 py-12">
+        <Heading lead="Stage breakdown" className="text-ac-gold mb-6" />
+        {breakdown.length === 0 ? (
+          <p className="text-ac-cream/70">No stage stats recorded yet.</p>
+        ) : (
+          breakdown.map((game) => (
+            <div key={game.gameSlug} className="mb-8 last:mb-0">
+              <Eyebrow>{game.gameName}</Eyebrow>
+              <dl className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {game.stats.map((stat) => (
+                  <StatTile key={`${stat.statName}-${stat.kind}`} stat={stat} />
+                ))}
+              </dl>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
+function FormAndAwards({
+  trend,
+  mvps,
+  best,
+}: {
+  trend: TrendPoint[];
+  mvps: MvpAward[];
+  best: BestSession[];
+}) {
+  return (
+    <section className="ac-grid bg-ac-ink">
+      <div className="mx-auto grid max-w-6xl gap-12 px-4 py-12 md:grid-cols-2">
+        <div>
+          <Heading lead="Win rate by month" className="text-ac-gold mb-6" />
+          {trend.length === 0 ? (
+            <p className="text-ac-cream/70">No matches played yet.</p>
+          ) : (
+            <WinRateTrend data={trend} />
+          )}
+        </div>
+        <div className="grid gap-10">
+          <div>
+            <Heading lead="MVP awards" className="text-ac-gold mb-4" />
+            <p className="ac-title text-ac-gold text-5xl">{mvps.length}</p>
+            {mvps.length === 0 ? (
+              <p className="text-ac-cream/70 mt-2">No MVP awards yet.</p>
+            ) : (
+              <ul className="mt-4 grid gap-2">
+                {mvps.map((mvp) => (
+                  <li key={mvp.sessionId}>
+                    <Link
+                      href={`/sessions/${mvp.sessionId}`}
+                      className="ac-label text-ac-cream hover:text-ac-gold"
+                    >
+                      ▶ {mvp.sessionName}
+                    </Link>
+                    <span className="text-ac-cream/60 ml-3 text-sm">
+                      {mvp.Game.gameName} · {formatSessionDate(mvp.date)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div>
+            <Heading lead="Best sessions" className="text-ac-gold mb-4" />
+            {best.length === 0 ? (
+              <p className="text-ac-cream/70">No match wins yet.</p>
+            ) : (
+              <ol className="grid gap-2">
+                {best.map((s) => (
+                  <li key={s.sessionId}>
+                    <Link
+                      href={`/sessions/${s.sessionId}`}
+                      className="ac-label text-ac-cream hover:text-ac-gold"
+                    >
+                      {s.sessionName}
+                    </Link>
+                    <span className="text-ac-gold ml-3 tabular-nums">
+                      {s.wins}/{s.matches} wins ({Math.round(s.rate * 100)}%)
+                    </span>
+                    <span className="text-ac-cream/60 ml-3 text-sm">
+                      {s.gameName} · {formatSessionDate(s.date)}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function RecordByStage({
+  arenas,
+  playerKey,
+}: {
+  arenas: Arena[];
+  playerKey: string;
+}) {
+  return (
+    <section className="bg-black">
+      <div className="mx-auto max-w-6xl px-4 py-12">
+        <div className="mb-6 flex items-end justify-between">
+          <Heading lead="Record by stage" />
+          <p className="text-ac-cream/70 text-sm">Lower avg. rank is better.</p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[560px] border-separate border-spacing-y-2">
+            <thead>
+              <tr className="ac-label text-ac-cream/70 text-left">
+                <th className="px-4 font-bold">Stage</th>
+                <th className="px-4 text-right font-bold">Avg rank</th>
+                <th className="px-4 text-right font-bold">Matches</th>
+                <th className="px-4 text-right font-bold">Sets</th>
+                <th className="px-4 text-right font-bold">Days</th>
+                <th className="sr-only">Link</th>
+              </tr>
+            </thead>
+            <tbody>
+              {arenas.map((arena) => {
+                const r = arena.records[playerKey];
+                return (
+                  <tr key={arena.slug} className="bg-ac-ink">
+                    <td className="relative py-3 pr-4 pl-6">
+                      <span
+                        className={cn(
+                          "absolute inset-y-0 left-0 w-1.5",
+                          ARENA_BAR[arena.slug],
+                        )}
+                      />
+                      <span className="ac-label text-ac-cream/60 mr-3">
+                        {String(arena.index).padStart(2, "0")}
+                      </span>
+                      <span className="ac-title text-ac-cream text-xs">
+                        {arena.name}
+                      </span>
+                    </td>
+                    <Num>{r?.avgPos ? r.avgPos.toFixed(1) : "--.-"}</Num>
+                    <Num>{r?.matches ?? 0}</Num>
+                    <Num>{r?.sets ?? 0}</Num>
+                    <Num>{r?.days ?? 0}</Num>
+                    <td className="px-4 text-right">
+                      <Link
+                        href={`/games/${arena.slug}`}
+                        className="ac-label text-ac-gold hover:text-ac-cream"
+                      >
+                        ▶ Stage
+                      </Link>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   );
 }
 

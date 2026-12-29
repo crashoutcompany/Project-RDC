@@ -2,10 +2,11 @@ import { GamesEnum } from "@/lib/constants";
 import { killDeathRatio } from "@/lib/rdc-stats";
 import { STAT_CONFIGS, statRollup } from "@/lib/stat-configs";
 import type { StatName } from "@/lib/stat-names";
+import type { YearFilter } from "@/lib/year-filter";
 
 type Aggregate = { sum: number; avg: number };
 
-/** A player's all-time totals for one stat; zeros when they have none. */
+/** A player's totals for one stat (all time or one year); zeros when none. */
 type Totals = (stat: StatName) => Aggregate;
 
 /**
@@ -175,9 +176,7 @@ function resolveChart(
  * inherited Object members.
  */
 export const statBoardFor = (slug: string): StatBoardConfig | undefined =>
-  Object.hasOwn(STAT_BOARDS, slug)
-    ? STAT_BOARDS[slug as GamesEnum]
-    : undefined;
+  Object.hasOwn(STAT_BOARDS, slug) ? STAT_BOARDS[slug as GamesEnum] : undefined;
 
 /** One row of the grouped totals query (`getStatTotalsByGame`). */
 export type StatTotal = {
@@ -187,15 +186,79 @@ export type StatTotal = {
   avg: { toString(): string } | number | null;
 };
 
+type StatSession = {
+  sets: {
+    matches: {
+      playerSessions: {
+        playerStats: {
+          value: string;
+          player: { playerId: number };
+          gameStat: { statName: string; type: string };
+        }[];
+      }[];
+    }[];
+  }[];
+};
+
+/**
+ * `getStatTotalsByGame` computed from already-loaded approved sessions, so a
+ * year-filtered page can reuse the same board. Same rules as the SQL: INT
+ * stats only, whole-number values only, and a player/stat with no numeric
+ * value gets a null sum and avg.
+ */
+export function statTotalsFromSessions(sessions: StatSession[]): StatTotal[] {
+  const acc = new Map<
+    string,
+    { playerId: number; statName: string; sum: number; count: number }
+  >();
+  for (const session of sessions)
+    for (const set of session.sets)
+      for (const match of set.matches)
+        for (const playerSession of match.playerSessions)
+          for (const stat of playerSession.playerStats) {
+            if (stat.gameStat.type !== "INT") continue;
+            const { playerId } = stat.player;
+            const { statName } = stat.gameStat;
+            const key = `${playerId}:${statName}`;
+            let row = acc.get(key);
+            if (!row)
+              acc.set(key, (row = { playerId, statName, sum: 0, count: 0 }));
+            if (!/^-?[0-9]+$/.test(stat.value)) continue;
+            row.sum += Number(stat.value);
+            row.count++;
+          }
+
+  return [...acc.values()].map(({ playerId, statName, sum, count }) => ({
+    playerId,
+    statName,
+    sum: count ? sum : null,
+    avg: count ? sum / count : null,
+  }));
+}
+
+/**
+ * A chart caption for the period shown. Captions are written for all time;
+ * for a year, "Kills all time" and "Assists All Time" become "... in 2025"
+ * and a leading "All time Assists" becomes "Assists in 2025".
+ */
+export function captionFor(text: string, year: YearFilter): string {
+  if (year === null) return text;
+  const period = `in ${year}`;
+  return text
+    .replace(/^all time (.+)$/i, `$1 ${period}`)
+    .replace(/\ball time\b/gi, period);
+}
+
 /**
  * Builds a game's stat board from its config and one grouped totals result:
  * the charts to draw, their shared label config, and a row per player who has
- * played (in member order).
+ * played (in member order). `year` only changes the chart captions.
  */
 export function buildStatBoard<Member extends { playerId: number }>(
   board: StatBoardConfig,
   members: Member[],
   statTotals: StatTotal[],
+  year: YearFilter = null,
 ) {
   const byPlayerAndStat = new Map(
     statTotals.map((row) => [
@@ -224,8 +287,8 @@ export function buildStatBoard<Member extends { playerId: number }>(
     rows,
     charts: charts.map(({ dataKey, title, description }) => ({
       dataKey,
-      title,
-      description,
+      title: captionFor(title, year),
+      description: captionFor(description, year),
     })),
     config: Object.fromEntries([
       ["playerName", { label: "Player" }],

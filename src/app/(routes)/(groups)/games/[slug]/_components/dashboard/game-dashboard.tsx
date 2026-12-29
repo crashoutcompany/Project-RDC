@@ -8,9 +8,12 @@ import { ReplayLibrary } from "./replay-library";
 import { ReplayViewer } from "./replay-viewer";
 import { RecentMatches } from "./recent-matches";
 import type { GameDashboardData, Sessions } from "../../_helpers/dashboard";
+import type { YearFilter } from "@/lib/year-filter";
 
 type GameDashboardProps = {
   data: GameDashboardData;
+  /** The year `data` is filtered to, or null for all time. */
+  year?: YearFilter;
   /** Rendered right under the banner (the recent-form strip). */
   recentForm?: React.ReactNode;
   children?: React.ReactNode;
@@ -24,7 +27,12 @@ type GameDashboardProps = {
  * @param props - Contains the assembled dashboard data and optional children for game-specific content.
  * @returns The complete game dashboard JSX element.
  */
-export function GameDashboard({ data, recentForm, children }: GameDashboardProps) {
+export function GameDashboard({
+  data,
+  year = null,
+  recentForm,
+  children,
+}: GameDashboardProps) {
   const [activeSession, setActiveSession] = useState<Sessions[0] | null>(null);
 
   /**
@@ -78,7 +86,9 @@ export function GameDashboard({ data, recentForm, children }: GameDashboardProps
                 Stat <span className="text-ac-gold">board</span>
               </h2>
               <p className="text-ac-cream/70 text-sm">
-                All-time numbers for every player
+                {year === null
+                  ? "All-time numbers for every player"
+                  : `${year} numbers for every player`}
               </p>
             </div>
             {children}

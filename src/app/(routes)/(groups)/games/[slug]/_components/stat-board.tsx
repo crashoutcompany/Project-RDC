@@ -6,14 +6,20 @@ import {
 } from "@/components/ui/card";
 import type { ChartConfig } from "@/components/ui/chart";
 import { getStatTotalsByGame } from "prisma/lib/games";
-import { buildStatBoard, type StatBoardConfig } from "../_helpers/stat-board";
+import {
+  buildStatBoard,
+  type StatBoardConfig,
+  type StatTotal,
+} from "../_helpers/stat-board";
 import type { Members } from "../page";
+import type { YearFilter } from "@/lib/year-filter";
 import { ChartGrid, CustomChart } from "./charts";
 import { TabbedChart } from "./tabbed-chart";
 
 /**
- * The all-time stat charts for one game, driven by its `STAT_BOARDS` entry
- * and a single grouped query. If that query fails the wins chart still
+ * The stat charts for one game, driven by its `STAT_BOARDS` entry and a
+ * single grouped query (all time), or by `statTotals` the page already
+ * computed for a chosen year. If the query fails the wins chart still
  * renders, next to a notice instead of charts full of zeros.
  */
 export async function StatBoard({
@@ -21,13 +27,21 @@ export async function StatBoard({
   game,
   members,
   winsPerPlayer,
+  statTotals,
+  year = null,
 }: {
   board: StatBoardConfig;
   game: { gameId: number; gameName: string };
   members: Members;
   winsPerPlayer: unknown[];
+  /** Year-filtered totals; omit for the all-time query. */
+  statTotals?: StatTotal[];
+  /** The year shown, for chart captions; null for all time. */
+  year?: YearFilter;
 }) {
-  const totals = await getStatTotalsByGame(game.gameId);
+  const totals = statTotals
+    ? { success: true as const, data: statTotals }
+    : await getStatTotalsByGame(game.gameId);
 
   const winsConfig = {
     player: { label: "Player" },
@@ -59,7 +73,12 @@ export async function StatBoard({
       </ChartGrid>
     );
 
-  const { rows, charts, config } = buildStatBoard(board, members, totals.data);
+  const { rows, charts, config } = buildStatBoard(
+    board,
+    members,
+    totals.data,
+    year,
+  );
 
   if (rows.length === 0 && board.emptyMessage)
     return (
