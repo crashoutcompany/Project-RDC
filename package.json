@@ -86,7 +86,7 @@
     "react-hook-form": "^7.57.0",
     "react-use-measure": "^2.1.7",
     "recharts": "^3.3.0",
-    "resend": "^6.5.2",
+    "resend": "^6.51.2",
     "server-only": "^0.0.1",
     "sharp": "^0.35.5",
     "sonner": "^2.0.5",
