@@ -104,27 +104,8 @@ async function GameDetailContent({
   const game = games.data.find((g) => gameSlug(g.gameName) === slug);
   if (!game) notFound();
 
-  const gameImagePath = Object.hasOwn(gameImages, slug)
-    ? gameImages[slug as GamesEnum]
-    : undefined;
-  const gameImage = gameImagePath ? `/images/${gameImagePath}` : "";
-
-  const [sessionsResult, membersResult, winsResult] = await Promise.all([
-    getAllSessionsByGame(game.gameId),
-    getAllMembers(),
-    getWinsPerPlayer(game.gameId),
-  ]);
-
-  const allSessions =
-    sessionsResult.success && sessionsResult.data ? sessionsResult.data : [];
-  const allWins =
-    winsResult.success && winsResult.data ? winsResult.data : { sessions: [] };
-
-  // Every section below reads only these two, so filtering here filters all.
-  const years = yearsOf(allSessions.map((s) => s.date));
-  const year = parseYear(rawYear, years);
-  const sessionsData = filterByYear(allSessions, year);
-  const winsData = { sessions: filterByYear(allWins.sessions, year) };
+  const [{ years, year, sessionsData, winsData }, membersResult] =
+    await Promise.all([loadGameYear(game.gameId, rawYear), getAllMembers()]);
   const winsPerPlayer = calcWinsPerPlayer(winsData);
   const recentForm = calcRecentForm(winsData);
 
@@ -134,7 +115,7 @@ async function GameDetailContent({
     sessionsData,
     game.gameName,
     slug,
-    gameImage,
+    gameImageFor(slug),
   );
 
   // Games without a stat board (e.g. one just added by an admin) show none.
@@ -173,6 +154,40 @@ async function GameDetailContent({
       </div>
     </div>
   );
+}
+
+function gameImageFor(slug: string) {
+  const path = Object.hasOwn(gameImages, slug)
+    ? gameImages[slug as GamesEnum]
+    : undefined;
+  return path ? `/images/${path}` : "";
+}
+
+/**
+ * A game's approved sessions and wins, filtered to `?year=`. Every dashboard
+ * section reads only these, so filtering here filters the whole page.
+ */
+async function loadGameYear(
+  gameId: number,
+  rawYear: string | string[] | undefined,
+) {
+  const [sessionsResult, winsResult] = await Promise.all([
+    getAllSessionsByGame(gameId),
+    getWinsPerPlayer(gameId),
+  ]);
+  const allSessions =
+    sessionsResult.success && sessionsResult.data ? sessionsResult.data : [];
+  const allWins =
+    winsResult.success && winsResult.data ? winsResult.data : { sessions: [] };
+
+  const years = yearsOf(allSessions.map((s) => s.date));
+  const year = parseYear(rawYear, years);
+  return {
+    years,
+    year,
+    sessionsData: filterByYear(allSessions, year),
+    winsData: { sessions: filterByYear(allWins.sessions, year) },
+  };
 }
 
 /**
