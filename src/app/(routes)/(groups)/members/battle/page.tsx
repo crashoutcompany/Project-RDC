@@ -14,6 +14,7 @@ import {
 import { getRoster, type Fighter } from "@/lib/rdc-stats";
 import {
   headToHead,
+  togetherLabel,
   type BattleGame,
   type BattleSide,
   type HeadToHead,
@@ -306,18 +307,6 @@ function WinLine({ side, b }: { side: BattleSide; b: BattleSide }) {
       <span className="text-ac-blue tabular-nums">{b.matches} won</span>
     </p>
   );
-}
-
-/** "2 matches, 1 day" for the non-zero shared wins, or null when there are none. */
-function togetherLabel(together: BattleSide) {
-  const parts = [
-    { n: together.matches, unit: "match" },
-    { n: together.sets, unit: "set" },
-    { n: together.days, unit: "day" },
-  ]
-    .filter((p) => p.n > 0)
-    .map((p) => `${p.n} ${p.unit}${p.n === 1 ? "" : "s"}`);
-  return parts.length > 0 ? parts.join(", ") : null;
 }
 
 function StatValue({

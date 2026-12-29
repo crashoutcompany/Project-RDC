@@ -10,6 +10,18 @@ type Session = Sessions[number];
 
 export type BattleSide = { matches: number; sets: number; days: number };
 
+/** "2 matches, 1 day" for the non-zero shared wins, or null when there are none. */
+export function togetherLabel(together: BattleSide) {
+  const parts = [
+    { n: together.matches, one: "match", many: "matches" },
+    { n: together.sets, one: "set", many: "sets" },
+    { n: together.days, one: "day", many: "days" },
+  ]
+    .filter((p) => p.n > 0)
+    .map((p) => `${p.n} ${p.n === 1 ? p.one : p.many}`);
+  return parts.length > 0 ? parts.join(", ") : null;
+}
+
 export type BattleStat = {
   statName: string;
   displayName: string;

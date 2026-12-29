@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { headToHead, type BattleFeed } from "../head-to-head";
+import { headToHead, togetherLabel, type BattleFeed } from "../head-to-head";
 import type { Sessions } from "@/app/(routes)/(groups)/games/[slug]/_helpers/dashboard";
 
 /** Fixtures carry only the fields the aggregation reads. */
@@ -266,5 +266,20 @@ describe("headToHead", () => {
       games: [],
       recent: [],
     });
+  });
+});
+
+describe("togetherLabel", () => {
+  it("pluralizes match as matches and keeps singulars", () => {
+    expect(togetherLabel({ matches: 12, sets: 4, days: 0 })).toBe(
+      "12 matches, 4 sets",
+    );
+    expect(togetherLabel({ matches: 1, sets: 1, days: 1 })).toBe(
+      "1 match, 1 set, 1 day",
+    );
+  });
+
+  it("is null when nothing was won together", () => {
+    expect(togetherLabel({ matches: 0, sets: 0, days: 0 })).toBeNull();
   });
 });
