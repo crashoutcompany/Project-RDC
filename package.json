@@ -12,6 +12,7 @@
     "postinstall": "prisma generate",
     "generate:sql": "prisma generate --sql",
     "build": "pnpm generate:sql && next build",
+    "vercel-build": "if [ \"$VERCEL_ENV\" = production ] && [ -z \"$GITHUB_ACTIONS\" ]; then DIRECT_URL=\"${DIRECT_URL:?DIRECT_URL is required to migrate the production database}\" pnpm db:migrate:ci; fi && pnpm build",
     "build-memory": "next build --experimental-debug-memory-usage",
     "build-prerender": "next build --debug-prerender",
     "start": "next start",
