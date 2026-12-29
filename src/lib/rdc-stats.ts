@@ -8,6 +8,7 @@ import { GAME_LIST, gameImages, gameSlug, GamesEnum } from "@/lib/games";
 import { getFighterArt, ROSTER_ORDER, type FighterArt } from "@/lib/fighters";
 import { formatSessionDate } from "@/lib/utils";
 import { ARENAS_TAG } from "@/lib/revalidate";
+import { filterByYear, type YearFilter } from "@/lib/year-filter";
 import type { Sessions } from "@/app/(routes)/(groups)/games/[slug]/_helpers/dashboard";
 
 export type PlayerRecord = {
@@ -145,16 +146,8 @@ export function summarizeArena(
   };
 }
 
-/**
- * Every game in display order with its aggregated stats. The aggregate is
- * cached as one small entry (so Home and member pages don't re-read every
- * approved session on each load) and revalidated with `ARENAS_TAG` when a
- * session is approved or edited; React `cache` dedupes within a request.
- */
-export const getArenas = cache(async (): Promise<Arena[]> => {
-  "use cache";
-  cacheLife("max");
-  cacheTag(ARENAS_TAG, "getAllSessions", "getAllGames");
+/** Every game's sessions in `year` (all when null), summarized in display order. */
+async function loadArenas(year: YearFilter): Promise<Arena[]> {
   const games = await getAllGames();
   if (!games.success || !games.data) return [];
 
@@ -165,7 +158,10 @@ export const getArenas = cache(async (): Promise<Arena[]> => {
       return summarizeArena(
         slug,
         game.gameName,
-        sessions.success && sessions.data ? sessions.data : [],
+        filterByYear(
+          sessions.success && sessions.data ? sessions.data : [],
+          year,
+        ),
       );
     }),
   );
@@ -177,7 +173,27 @@ export const getArenas = cache(async (): Promise<Arena[]> => {
   return arenas
     .sort((a, b) => rank(a.slug) - rank(b.slug))
     .map((arena, i) => ({ ...arena, index: i + 1 }));
+}
+
+/**
+ * Every game in display order with its aggregated stats. The aggregate is
+ * cached as one small entry (so Home and member pages don't re-read every
+ * approved session on each load) and revalidated with `ARENAS_TAG` when a
+ * session is approved or edited; React `cache` dedupes within a request.
+ */
+export const getArenas = cache(async (): Promise<Arena[]> => {
+  "use cache";
+  cacheLife("max");
+  cacheTag(ARENAS_TAG, "getAllSessions", "getAllGames");
+  return loadArenas(null);
 });
+
+/**
+ * `getArenas` limited to one year's sessions. Not cached as a whole; it reads
+ * the per-game session caches `getAllSessionsByGame` already keeps.
+ */
+export const getArenasForYear = (year: YearFilter) =>
+  year === null ? getArenas() : loadArenas(year);
 
 export const getRoster = cache(async (): Promise<Fighter[]> => {
   const [members, arenas] = await Promise.all([getAllMembers(), getArenas()]);

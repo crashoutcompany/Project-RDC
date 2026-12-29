@@ -1,4 +1,5 @@
 import { gameSlug } from "./games";
+import { filterByYear, yearsOf, type YearFilter } from "./year-filter";
 import { STAT_CONFIGS, statRollup, type StatConfig } from "./stat-configs";
 
 export type SessionRef = {
@@ -219,4 +220,50 @@ export function bestSessions(
         b.date.getTime() - a.date.getTime(),
     )
     .slice(0, n);
+}
+
+type Dated = Date | string;
+
+/** The member rows the profile reads, each with a path to its session date. */
+export type MemberYearRows = {
+  matchWins: MatchRow[];
+  setWins: { session: { date: Dated } }[];
+  dayWins: { date: Dated }[];
+  mvpOf: { date: Dated }[];
+  playerStats: { playerSession: { set: { session: { date: Dated } } } }[];
+  playerSessions: MatchRow[];
+};
+
+/** Years the member has a session in (played, won, or MVP'd), newest first. */
+export function memberYears(member: MemberYearRows): number[] {
+  return yearsOf([
+    ...member.playerSessions.map((r) => r.set.session.date),
+    ...member.matchWins.map((r) => r.set.session.date),
+    ...member.dayWins.map((s) => s.date),
+    ...member.mvpOf.map((s) => s.date),
+  ]);
+}
+
+/**
+ * The member with every win, MVP, stat and played match outside `year`
+ * dropped, so each profile section can read it unchanged. `null` keeps all.
+ */
+export function memberForYear<M extends MemberYearRows>(
+  member: M,
+  year: YearFilter,
+): M {
+  if (year === null) return member;
+  const bySet = (r: { set: { session: { date: Dated } } }) =>
+    r.set.session.date;
+  return {
+    ...member,
+    matchWins: filterByYear(member.matchWins, year, bySet),
+    setWins: filterByYear(member.setWins, year, (r) => r.session.date),
+    dayWins: filterByYear(member.dayWins, year),
+    mvpOf: filterByYear(member.mvpOf, year),
+    playerStats: filterByYear(member.playerStats, year, (r) =>
+      bySet(r.playerSession),
+    ),
+    playerSessions: filterByYear(member.playerSessions, year, bySet),
+  };
 }

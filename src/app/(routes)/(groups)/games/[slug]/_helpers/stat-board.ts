@@ -175,9 +175,7 @@ function resolveChart(
  * inherited Object members.
  */
 export const statBoardFor = (slug: string): StatBoardConfig | undefined =>
-  Object.hasOwn(STAT_BOARDS, slug)
-    ? STAT_BOARDS[slug as GamesEnum]
-    : undefined;
+  Object.hasOwn(STAT_BOARDS, slug) ? STAT_BOARDS[slug as GamesEnum] : undefined;
 
 /** One row of the grouped totals query (`getStatTotalsByGame`). */
 export type StatTotal = {
@@ -186,6 +184,56 @@ export type StatTotal = {
   sum: bigint | number | null;
   avg: { toString(): string } | number | null;
 };
+
+type StatSession = {
+  sets: {
+    matches: {
+      playerSessions: {
+        playerStats: {
+          value: string;
+          player: { playerId: number };
+          gameStat: { statName: string; type: string };
+        }[];
+      }[];
+    }[];
+  }[];
+};
+
+/**
+ * `getStatTotalsByGame` computed from already-loaded approved sessions, so a
+ * year-filtered page can reuse the same board. Same rules as the SQL: INT
+ * stats only, whole-number values only, and a player/stat with no numeric
+ * value gets a null sum and avg.
+ */
+export function statTotalsFromSessions(sessions: StatSession[]): StatTotal[] {
+  const acc = new Map<
+    string,
+    { playerId: number; statName: string; sum: number; count: number }
+  >();
+  for (const session of sessions)
+    for (const set of session.sets)
+      for (const match of set.matches)
+        for (const playerSession of match.playerSessions)
+          for (const stat of playerSession.playerStats) {
+            if (stat.gameStat.type !== "INT") continue;
+            const { playerId } = stat.player;
+            const { statName } = stat.gameStat;
+            const key = `${playerId}:${statName}`;
+            let row = acc.get(key);
+            if (!row)
+              acc.set(key, (row = { playerId, statName, sum: 0, count: 0 }));
+            if (!/^-?[0-9]+$/.test(stat.value)) continue;
+            row.sum += Number(stat.value);
+            row.count++;
+          }
+
+  return [...acc.values()].map(({ playerId, statName, sum, count }) => ({
+    playerId,
+    statName,
+    sum: count ? sum : null,
+    avg: count ? sum / count : null,
+  }));
+}
 
 /**
  * Builds a game's stat board from its config and one grouped totals result:

@@ -42,7 +42,10 @@ export const getMember = async (slug: string) => {
           where: inApprovedMatch,
           select: { matchId: true, ...setSession },
         },
-        setWins: { where: inApprovedSet },
+        setWins: {
+          where: inApprovedSet,
+          select: { setId: true, session: { select: { date: true } } },
+        },
         dayWins: { where: approvedSession },
         mvpOf: {
           where: approvedSession,
@@ -59,6 +62,12 @@ export const getMember = async (slug: string) => {
           include: {
             game: true,
             gameStat: true,
+            // Session date, for the profile's year filter.
+            playerSession: {
+              select: {
+                set: { select: { session: { select: { date: true } } } },
+              },
+            },
           },
         },
         playerSessions: {

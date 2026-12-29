@@ -16,9 +16,17 @@ import {
   ArcadeButton,
   Heading,
 } from "@/components/arcade/ui";
-import { getArenas, getRoster, sorryRanks, sorryScale } from "@/lib/rdc-stats";
+import {
+  getArenas,
+  getArenasForYear,
+  getRoster,
+  sorryRanks,
+  sorryScale,
+} from "@/lib/rdc-stats";
 import {
   bestSessions,
+  memberForYear,
+  memberYears,
   statBreakdown,
   trendByMonth,
   type StatLine,
@@ -30,6 +38,11 @@ import {
   type GameStreakRow,
 } from "./_components/member-streaks";
 import { cn, formatSessionDate } from "@/lib/utils";
+import { YearSwitcher } from "@/components/year-switcher";
+import { filterByYear, parseYear } from "@/lib/year-filter";
+
+type Params = Promise<{ slug: string }>;
+type SearchParams = Promise<{ year?: string | string[] }>;
 
 export async function generateMetadata({
   params,
@@ -64,8 +77,10 @@ export async function generateStaticParams() {
 
 export default function Page({
   params,
+  searchParams,
 }: {
-  params: Promise<{ slug: string }>;
+  params: Params;
+  searchParams: SearchParams;
 }) {
   return (
     <>
@@ -84,7 +99,7 @@ export default function Page({
         </div>
       </div>
       <Suspense fallback={<Skeleton className="mx-auto h-96 max-w-6xl" />}>
-        <MemberDetailContent params={params} />
+        <MemberDetailContent params={params} searchParams={searchParams} />
       </Suspense>
     </>
   );
@@ -92,11 +107,16 @@ export default function Page({
 
 async function MemberDetailContent({
   params,
+  searchParams,
 }: {
-  params: Promise<{ slug: string }>;
+  params: Params;
+  searchParams: SearchParams;
 }) {
   await connection();
-  const { slug } = await params;
+  const [{ slug }, { year: rawYear }] = await Promise.all([
+    params,
+    searchParams,
+  ]);
   // Roster and record keys are lowercase; URLs may not be.
   const key = slug.toLowerCase();
   const [member, roster, arenas, gameSessions] = await Promise.all([
@@ -112,26 +132,35 @@ async function MemberDetailContent({
   const fighter = roster[index];
   if (!fighter) notFound();
 
+  // The hero (sorry rank, health) stays all-time; every section below it
+  // reads `data`, `stageArenas` and the year's sessions.
   const sorryRank = sorryRanks(sorryScale(roster, arenas)).get(key);
+  const years = memberYears(member.data);
+  const year = parseYear(rawYear, years);
+  const data = memberForYear(member.data, year);
+  const stageArenas = await getArenasForYear(year);
   const wins = {
-    matches: member.data.matchWins.length,
-    sets: member.data.setWins.length,
-    days: member.data.dayWins.length,
+    matches: data.matchWins.length,
+    sets: data.setWins.length,
+    days: data.dayWins.length,
   };
-  const name = member.data.playerName;
-  const breakdown = statBreakdown(member.data.playerStats);
-  const trend = trendByMonth(member.data.playerSessions, member.data.matchWins);
-  const best = bestSessions(member.data.playerSessions, member.data.matchWins);
-  const mvps = member.data.mvpOf;
+  const name = data.playerName;
+  const breakdown = statBreakdown(data.playerStats);
+  const trend = trendByMonth(data.playerSessions, data.matchWins);
+  const best = bestSessions(data.playerSessions, data.matchWins);
+  const mvps = data.mvpOf;
   const primes = new Map(
-    primesByGame(member.data.playerSessions, member.data.matchWins).map(
+    primesByGame(data.playerSessions, data.matchWins).map(
       ({ gameName, prime }) => [gameName, prime],
     ),
   );
   const streakRows: GameStreakRow[] = gameSessions
     .map(({ gameName, sessions }) => ({
       gameName,
-      streak: dayWinStreaks(sessions).find((s) => s.player === name) ?? null,
+      streak:
+        dayWinStreaks(filterByYear(sessions, year)).find(
+          (s) => s.player === name,
+        ) ?? null,
       prime: primes.get(gameName) ?? null,
     }))
     .filter((row) => row.streak || row.prime);
@@ -181,6 +210,12 @@ async function MemberDetailContent({
 
       <section className="ac-grid bg-ac-ink">
         <div className="mx-auto max-w-6xl px-4 py-12">
+          <YearSwitcher
+            years={years}
+            selected={year}
+            pathname={`/members/${key}`}
+            className="mb-8"
+          />
           <Heading lead="Win summary" className="text-ac-gold mb-6" />
           <dl className="grid gap-5 sm:grid-cols-3">
             <WinBox
@@ -314,7 +349,7 @@ async function MemberDetailContent({
                 </tr>
               </thead>
               <tbody>
-                {arenas.map((arena) => {
+                {stageArenas.map((arena) => {
                   const r = arena.records[key];
                   return (
                     <tr key={arena.slug} className="bg-ac-ink">

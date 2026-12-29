@@ -4,7 +4,7 @@ import { Breadcrumbs } from "@/components/arcade/ui";
 import { getAllGames, getWinsPerPlayer } from "prisma/lib/games";
 import { getAllSessionsByGame } from "prisma/lib/admin";
 import { StatBoard } from "./_components/stat-board";
-import { statBoardFor } from "./_helpers/stat-board";
+import { statBoardFor, statTotalsFromSessions } from "./_helpers/stat-board";
 import { gameImages, gameSlug, GamesEnum } from "@/lib/games";
 import { getAllMembers } from "prisma/lib/members";
 import { NoMembers } from "../../members/_components/members";
@@ -17,6 +17,11 @@ import { connection } from "next/server";
 import { GameDashboard } from "./_components/dashboard/game-dashboard";
 import { assembleDashboardData } from "./_helpers/dashboard";
 import { GameRecords } from "./_components/game-records";
+import { YearSwitcher } from "@/components/year-switcher";
+import { filterByYear, parseYear, yearsOf } from "@/lib/year-filter";
+
+type Params = Promise<{ slug: string }>;
+type SearchParams = Promise<{ year?: string | string[] }>;
 
 export type Members = NonNullable<
   Awaited<ReturnType<typeof getAllMembers>>["data"]
@@ -34,9 +39,7 @@ export async function generateMetadata({
   if (!games.success || !games.data)
     return { title: "Games | RDC Stats Tracker" };
 
-  const game = games.data.find(
-    (g) => gameSlug(g.gameName) === slug,
-  );
+  const game = games.data.find((g) => gameSlug(g.gameName) === slug);
   if (!game) return { title: "Game not found | RDC Stats Tracker" };
 
   return {
@@ -58,8 +61,10 @@ export async function generateStaticParams() {
 
 export default function Page({
   params,
+  searchParams,
 }: {
-  params: Promise<{ slug: string }>;
+  params: Params;
+  searchParams: SearchParams;
 }) {
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
@@ -73,7 +78,7 @@ export default function Page({
         />
       </div>
       <Suspense fallback={<Skeleton className="h-72 w-full" />}>
-        <GameDetailContent params={params} />
+        <GameDetailContent params={params} searchParams={searchParams} />
       </Suspense>
     </div>
   );
@@ -81,18 +86,22 @@ export default function Page({
 
 async function GameDetailContent({
   params,
+  searchParams,
 }: {
-  params: Promise<{ slug: string }>;
+  params: Params;
+  searchParams: SearchParams;
 }) {
   await connection();
-  const [{ slug }, games] = await Promise.all([params, getAllGames()]);
+  const [{ slug }, { year: rawYear }, games] = await Promise.all([
+    params,
+    searchParams,
+    getAllGames(),
+  ]);
 
   if (!games.success || !games.data || slug === "__placeholder__")
     return <NoGames />;
 
-  const game = games.data.find(
-    (g) => gameSlug(g.gameName) === slug,
-  );
+  const game = games.data.find((g) => gameSlug(g.gameName) === slug);
   if (!game) notFound();
 
   const gameImagePath = Object.hasOwn(gameImages, slug)
@@ -106,10 +115,16 @@ async function GameDetailContent({
     getWinsPerPlayer(game.gameId),
   ]);
 
-  const sessionsData =
+  const allSessions =
     sessionsResult.success && sessionsResult.data ? sessionsResult.data : [];
-  const winsData =
+  const allWins =
     winsResult.success && winsResult.data ? winsResult.data : { sessions: [] };
+
+  // Every section below reads only these two, so filtering here filters all.
+  const years = yearsOf(allSessions.map((s) => s.date));
+  const year = parseYear(rawYear, years);
+  const sessionsData = filterByYear(allSessions, year);
+  const winsData = { sessions: filterByYear(allWins.sessions, year) };
   const winsPerPlayer = calcWinsPerPlayer(winsData);
   const recentForm = calcRecentForm(winsData);
 
@@ -130,13 +145,25 @@ async function GameDetailContent({
       game={game}
       members={membersResult.data}
       winsPerPlayer={winsPerPlayer}
+      statTotals={
+        year === null ? undefined : statTotalsFromSessions(sessionsData)
+      }
     />
   );
 
   return (
     <div data-testid="game-detail-content">
+      <YearSwitcher
+        years={years}
+        selected={year}
+        pathname={`/games/${slug}`}
+        className="mb-6"
+      />
+      {/* Keyed so a replay opened in one year doesn't carry into another. */}
       <GameDashboard
+        key={year ?? "all"}
         data={dashboardData}
+        year={year}
         recentForm={<RecentFormStrip form={recentForm} />}
       >
         {gameComponent}
